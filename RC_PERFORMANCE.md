@@ -267,11 +267,7 @@ timestep counts are timing pilots, not convergence checks or production ETA
 measurements. A twelve-unit queue also has finite-queue load imbalance for
 eight or ten workers, which must be retained when interpreting the results.
 
-Run it from this repository with the paper's scripts directory explicitly:
-
-```powershell
-& $python -B benchmarks/bench_referee_s19.py --paper-scripts C:/Users/ogras/Documents/GitHub/CeNTREX-Argonne-SPA-testing/referee_response/scripts --steps 300 --workers 8 10 12 --repeat 5 --output results/referee_s19_fresh.json
-```
+These timings used `benchmarks/bench_referee_s19.py` (since removed; see the end of this section).
 
 This benchmark needs the paper scripts' dependencies and existing S19 solver
 snapshot. It uses the current workspace CPU/GPU engines, not the snapshotted
@@ -368,12 +364,7 @@ Profiling overhead is included; these percentages are bottleneck attribution,
 not additional paired timing claims. CPU wall profiling and GPU event intervals
 use different clocks and should not be compared as absolute stage times.
 
-Reproduce with a fresh output path:
-
-```powershell
-& $python -B benchmarks/bench_referee_followup.py --paper-scripts C:/Users/ogras/Documents/GitHub/CeNTREX-Argonne-SPA-testing/referee_response/scripts --steps 128 --repeat 5 --output results/referee_followup_fresh.json
-& $python -B benchmarks/bench_referee_s19.py --paper-scripts C:/Users/ogras/Documents/GitHub/CeNTREX-Argonne-SPA-testing/referee_response/scripts --steps 128 --profile-cpu --output results/referee_cpu_profile_fresh.json
-```
+The benchmark scripts (`benchmarks/bench_referee_s19.py`, `bench_referee_followup.py`) were removed after the SPA paper was accepted, because they import the referee scripts in CeNTREX-Argonne-SPA-testing. To rerun them, restore them from history: `git log --oneline -- benchmarks/bench_referee_s19.py`.
 
 Raw reports: `results/referee_followup_20261024.json` and
 `results/referee_cpu_native_profile_20261024.json`; the latter also has a
