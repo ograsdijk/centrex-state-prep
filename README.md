@@ -26,6 +26,10 @@ uv pip install -e .  # editable install of the package itself
 That installs `centrex_tlf`, which supplies the TlF Hamiltonians and state
 machinery, along with the rest of the dependencies.
 
+`centrex-tlf` 0.4.1 publishes a Windows wheel for Python 3.13 only. On other Windows
+Python versions `uv` builds it from source, which needs a Rust toolchain and takes
+about a minute the first time.
+
 To run the notebooks:
 
 ```bash
