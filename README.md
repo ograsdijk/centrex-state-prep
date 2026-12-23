@@ -159,6 +159,11 @@ fields where no exact blocks exist, and with an RC tone on the multitone path.
 Check a new setup against the default
 (`None`) first; see the docstring and `PERFORMANCE_BENCHMARK_RESULTS.md`.
 
+`real_eigh=True`, the default, solves real matrices with the faster real
+eigensolver when the Hamiltonian is exactly real: all fields in the x-z plane, all
+in the y-z plane, or circular light. Other setups, and scans with beating tones,
+use the complex solver automatically. Use `real_eigh=False` to always do so.
+
 For a cascade using distinct microwave carriers, list fields in low-to-high
 rotational order (for example J = 0 -> 1, then J = 1 -> 2). The rotating-frame
 shift for an upper rung includes the carrier and detuning of every rung below it.

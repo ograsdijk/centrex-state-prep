@@ -190,6 +190,13 @@ instead of looping `run()` whenever `H_slow(t)` is identical across points.
   blocks. With
   `workers > 1` results agree with serial to the tolerance, not bitwise.
   Measure with `benchmarks/bench_coupling_tolerance.py`.
+- `real_eigh` (default `True`) uses real eigensolves when every term is exactly
+  real, either as given or after a phase `i**mF` per basis state
+  (`_find_real_phases`). The phase is carried by the slow eigenvectors, so states
+  and results stay in the original basis. Each timestep is checked for exact
+  zeros, with no tolerance. Single-tone frozen scans only. Compare solvers through
+  states or populations in one shared `V_fin`, not labelled probabilities: pairs
+  within about 0.1 Hz rotate freely.
 - Multiple tones shifting the same excited-J manifold are rejected unless
   `allow_multitone_same_manifold=True`, which keeps the first field as the
   rotating-frame reference and applies a beat phase to the rest.
