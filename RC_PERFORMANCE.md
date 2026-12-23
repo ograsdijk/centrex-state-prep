@@ -239,7 +239,8 @@ Raw session reports: `results/rc_frozen_cpu_retry_20261024.json` and
 
 ## SPA referee simulations: a different RC workload
 
-The current S18/S19 referee simulations in the SPA paper repository use AP1
+The S18/S19 referee simulations for the SPA paper (now finished; in the
+`CeNTREX-Argonne-SPA-testing` repository, `referee_response/`) used AP1
 (J0–J1), AP1 background, and switched RC J12 leakage, with AP2 absent.
 This differs from the SPA2 plus RC J12 same-manifold beat benchmark above.
 The two driven transitions use different excited manifolds; the same-manifold
