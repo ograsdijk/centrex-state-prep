@@ -1,5 +1,47 @@
 # Performance Benchmark Results
 
+## Real eigensolves and field reuse in the CPU scan (2026-12-23)
+
+Two changes to `run_microwave_scan`, neither of them an approximation:
+
+- **Field reuse.** Block detection and the evolution loop sample the same times.
+  The beam amplitude and polarization are now kept from the first pass. Results
+  are bitwise identical. Single runs reuse them too.
+- **`real_eigh=True` (default).** When every Hamiltonian term is exactly real, the
+  slow and per-point eigensolves use the real solver. This covers fields in the
+  x-z plane, circular light, and, through a phase `i**mF` per basis state, fields
+  in the y-z plane. It is checked exactly at every timestep, and complex steps
+  use the complex solver. The multitone path is always complex.
+
+Before is revision `b3e4baf`. 100 steps, 64 states, one worker, one BLAS thread,
+one warmup and seven interleaved repeats, sample standard deviations. "tol" is
+`coupling_tolerance=1e-8`:
+
+| Scan | Before | After | Speedup |
+| --- | ---: | ---: | ---: |
+| SPA2, 6 points, default | 0.116 ± 0.009 s | 0.091 ± 0.004 s | 1.26× |
+| SPA2, 6 points, tol | 0.123 ± 0.008 s | 0.109 ± 0.006 s | unproven (1.12×) |
+| SPA2, 50 points, default | 0.303 ± 0.004 s | 0.231 ± 0.004 s | 1.31× |
+| SPA2, 50 points, tol | 0.223 ± 0.006 s | 0.199 ± 0.004 s | 1.12× |
+| SPA2 with z + 0.4y light, 6 points, default | 0.288 ± 0.038 s | 0.192 ± 0.011 s | 1.50× |
+| SPA2 with z + 0.4y light, 6 points, tol | 0.182 ± 0.017 s | 0.146 ± 0.013 s | 1.25× |
+| SPA2 with z + 0.4y light, 50 points, default | 1.610 ± 0.066 s | 1.014 ± 0.015 s | 1.59× |
+| SPA2 with z + 0.4y light, 50 points, tol | 0.547 ± 0.039 s | 0.436 ± 0.033 s | 1.25× |
+| SPA1+SPA2 cascade, 6 points, default | 0.157 ± 0.019 s | 0.116 ± 0.012 s | 1.36× |
+| SPA1+SPA2 cascade, 6 points, tol | 0.149 ± 0.013 s | 0.119 ± 0.009 s | 1.26× |
+| SPA1+SPA2 cascade, 50 points, default | 0.328 ± 0.007 s | 0.242 ± 0.001 s | 1.35× |
+| SPA1+SPA2 cascade, 50 points, tol | 0.322 ± 0.033 s | 0.261 ± 0.035 s | unproven (1.23×) |
+
+With `workers=8`, 100 points and 1,000 steps, four runs per version in alternating
+processes: SPA2 1.99–2.36 → 1.60–1.74 s (about 1.3×); SPA2 with z + 0.4y light
+6.84–7.07 → 4.22–4.25 s (about 1.6×).
+
+Maximum state infidelity against the previous code was about 1e-13. These are
+same-grid agreement checks, not timestep-convergence claims. Populations in a
+common basis agree to 1e-8. Labelled probabilities can move by about 4e-5 with
+y + z light, because two final levels lie within 0.1 Hz and their eigenvectors are
+only defined up to a rotation; switching `eig_backend` moves them equally.
+
 ## Stacked per-point block solves in the CPU scan (2026-12-23)
 
 `run_microwave_scan` now assembles and diagonalizes equal-size blocks as one

@@ -66,7 +66,8 @@ def test_velocity_scan_shares_only_identical_microwave_solves(spa2_setup, monkey
     sim = velocity_simulator(spa2_setup, 184.)
     det = np.array([[0., 0.], [1e5, 1e5], [0., 0.]])
     result = sim.run_microwave_scan(detunings_hz=det, intensity_prefactors=np.ones_like(det),
-        forward_velocities=[150., 184., 230.], N_steps=8, block_eigh=False, progress=False)
+        forward_velocities=[150., 184., 230.], N_steps=8, block_eigh=False, real_eigh=False,
+        progress=False)
     assert len(calls) == 7 * (1 + 2)  # One slow and two distinct microwave solves.
     assert result.psis_final.shape[0] == 3
 

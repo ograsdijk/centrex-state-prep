@@ -71,6 +71,7 @@ class Polarization:
         # print(p_main)
 
         # Calculate each component of divergence
+        E_center = ip.E_R(R=ip.R0)
         for i in range(3):
             unit_vec = np.zeros(R.shape)
             unit_vec[i] = 1
@@ -79,7 +80,7 @@ class Polarization:
             dx = 1e-5
             deriv = (
                 (ip.E_R(R=(R + dx / 2 * unit_vec)) - ip.E_R(R=(R - dx / 2 * unit_vec)))
-                / ip.E_R(R=ip.R0)
+                / E_center
                 / dx
             )
 
@@ -126,6 +127,20 @@ class Polarization:
             return p
 
 
+def _field_sampler(E_t: Callable, p_t: Callable, cache: Optional[dict]) -> Callable:
+    """Return `t -> (E, p)`, remembering each sampled time in `cache` if given."""
+    if cache is None:
+        return lambda t: (E_t(t), p_t(t))
+
+    def sample(t: float) -> tuple:
+        values = cache.get(t)
+        if values is None:
+            values = cache[t] = (E_t(t), p_t(t))
+        return values
+
+    return sample
+
+
 class MicrowaveField:
     """
     Class to represent microwave fields.
@@ -154,11 +169,18 @@ class MicrowaveField:
         )
 
     def get_H_t_func(
-        self, R_t: Callable, QN: List[centrex_tlf.states.UncoupledBasisState]
+        self,
+        R_t: Callable,
+        QN: List[centrex_tlf.states.UncoupledBasisState],
+        cache: Optional[dict] = None,
     ) -> Callable:
         """
         Returns a function that gives Hamiltonian for the microwave field as a
         function of time.
+
+        `cache` is an optional dict in which the field amplitude and polarization
+        are kept per sampled time. Pass the same dict when the same times are
+        evaluated again; use a new one if the field or trajectory changes.
         """
         # Find the electric field due to the microwaves as a function of time
         E_mu_t = lambda t: self.intensity.E_R(R_t(t))
@@ -167,14 +189,14 @@ class MicrowaveField:
         # Find polarization as a function of time:
         p_mu_t = lambda t: self.polarization.p_R(R_t(t), self.intensity, self.muW_freq)
         self.p_t = p_mu_t
+        sample = _field_sampler(E_mu_t, p_mu_t, cache)
 
         # Find upper and lower triangular parts of coupling matrices
         Hu_x, Hu_y, Hu_z = tuple([np.triu(H) for H in self.H_list])
         Hl_x, Hl_y, Hl_z = tuple([np.tril(H) for H in self.H_list])
 
         def H_t(t: float) -> np.ndarray:
-            E = E_mu_t(t)
-            p = p_mu_t(t)
+            E, p = sample(t)
             pd = p.conj()
 
             return (2 * np.pi * XConstants.D_TlF * E / 2) * (
@@ -185,7 +207,10 @@ class MicrowaveField:
         return H_t
 
     def get_H_t_components_func(
-        self, R_t: Callable, QN: List[centrex_tlf.states.UncoupledBasisState]
+        self,
+        R_t: Callable,
+        QN: List[centrex_tlf.states.UncoupledBasisState],
+        cache: Optional[dict] = None,
     ) -> Callable:
         """
         Returns a function for the upper/lower rotating-wave coupling components.
@@ -193,20 +218,20 @@ class MicrowaveField:
         The sum of the returned components is identical to `get_H_t_func(t)`.
         Keeping them separate lets callers attach a relative beat phase for
         multi-tone fields on the same rotational manifold without rebuilding
-        matrix elements element-by-element.
+        matrix elements element-by-element. `cache` is as in `get_H_t_func`.
         """
         E_mu_t = lambda t: self.intensity.E_R(R_t(t))
         self.E_t = E_mu_t
 
         p_mu_t = lambda t: self.polarization.p_R(R_t(t), self.intensity, self.muW_freq)
         self.p_t = p_mu_t
+        sample = _field_sampler(E_mu_t, p_mu_t, cache)
 
         Hu_x, Hu_y, Hu_z = tuple([np.triu(H) for H in self.H_list])
         Hl_x, Hl_y, Hl_z = tuple([np.tril(H) for H in self.H_list])
 
         def H_components_t(t: float) -> tuple[np.ndarray, np.ndarray]:
-            E = E_mu_t(t)
-            p = p_mu_t(t)
+            E, p = sample(t)
             pd = p.conj()
             prefactor = 2 * np.pi * XConstants.D_TlF * E / 2
             upper = prefactor * (p[0] * Hu_x + p[1] * Hu_y + p[2] * Hu_z)

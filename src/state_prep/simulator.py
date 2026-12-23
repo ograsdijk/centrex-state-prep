@@ -9,7 +9,7 @@ import dill
 from joblib import Parallel, delayed, effective_n_jobs
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.linalg.lapack import zheevd
+from scipy.linalg.lapack import dsyevd, zheevd
 from scipy.sparse.csgraph import connected_components
 from threadpoolctl import threadpool_limits
 from tqdm import tqdm
@@ -145,10 +145,12 @@ def _eigh_in_blocks(
 
     Returns eigenvalues, eigenvectors, and a block ID for each eigenvector.
     ``blocks`` may be non-contiguous index groups, as in a rotating-frame basis.
+    A real-dtype ``matrix`` uses the real solver of the same family.
     """
     if eig_backend not in {"zheevd", "numpy"}:
         raise ValueError("Unknown eig_backend. Expected 'zheevd' or 'numpy'.")
 
+    lapack = zheevd if np.iscomplexobj(matrix) else dsyevd
     n = matrix.shape[0]
     values = np.empty(n, dtype=np.float64)
     vectors = np.zeros((n, n), dtype=np.complex128)
@@ -159,7 +161,7 @@ def _eigh_in_blocks(
         # dtype checks in this per-scan-point hot path.
         submatrix = np.ascontiguousarray(matrix[indices[:, None], indices])
         if eig_backend == "zheevd":
-            block_values, block_vectors, info = zheevd(submatrix)
+            block_values, block_vectors, info = lapack(submatrix)
             if info != 0:
                 block_values, block_vectors = np.linalg.eigh(submatrix)
         else:
@@ -174,6 +176,85 @@ def _eigh_in_blocks(
 
     order = np.argsort(values, kind="stable")
     return values[order], vectors[:, order], labels[order]
+
+
+def _find_real_phases(
+    hamiltonians: List[Callable[[float], np.ndarray]],
+    t_array: np.ndarray,
+    time_sampling: str,
+    QN: list,
+    n_probes: int = 9,
+) -> Optional[np.ndarray]:
+    """Find basis phases `g` that make every Hamiltonian term exactly real.
+
+    A term is real when `conj(g_i) * H_ij * g_j` has no imaginary part. The
+    candidates are `g = 1`, which covers fields in the x-z plane and circular
+    light, and `g = i**mF`, a rotation of the axes about z that covers fields in
+    the y-z plane. Both multiply exactly in floating point, so exact zeros are
+    required and nothing small is discarded.
+
+    Only a few of the sampled times are probed. That is safe because the caller
+    checks every timestep and solves complex matrices whenever one is not real.
+    Returns `None` if neither candidate works.
+    """
+    t_array = np.asarray(t_array, dtype=float)
+    steps = np.unique(np.linspace(0, t_array.size - 2, n_probes).astype(int))
+    offset = _sample_offset(time_sampling)
+    times = [
+        float(t_array[i] + offset * (t_array[i + 1] - t_array[i])) for i in steps
+    ]
+    candidates = [np.ones(len(QN), dtype=np.complex128)]
+    try:
+        mF = np.array([float(q.mJ + q.m1 + q.m2) for q in QN])
+    except AttributeError:  # not an uncoupled basis: only try the basis as given
+        pass
+    else:
+        if np.all(mF == np.round(mF)):
+            candidates.append(np.array([1, 1j, -1, -1j])[mF.astype(int) % 4])
+    for hamiltonian in hamiltonians:
+        for t in times:
+            matrix = hamiltonian(t)
+            candidates = [
+                g for g in candidates if not (g.conj()[:, None] * matrix * g).imag.any()
+            ]
+            if not candidates:
+                return None
+    return candidates[0]
+
+
+def _slow_eigh(
+    matrix: np.ndarray,
+    blocks: Optional[List[np.ndarray]],
+    eig_backend: str,
+    real_phases: Optional[np.ndarray] = None,
+) -> tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]:
+    """Diagonalize the shared slow Hamiltonian; labels are `None` without blocks.
+
+    With `real_phases` (see `_find_real_phases`) the eigenvectors are returned as
+    `phases * real`, provided the matrix is exactly real in that basis. Couplings
+    that are real there then stay exactly real in the slow eigenbasis.
+    """
+    phases = None
+    if real_phases is not None:
+        rephased = real_phases.conj()[:, None] * matrix * real_phases
+        if not rephased.imag.any():
+            matrix, phases = rephased.real, real_phases
+    if blocks is not None:
+        values, vectors, labels = _eigh_in_blocks(matrix, blocks, eig_backend)
+    else:
+        labels = None
+        if eig_backend == "zheevd":
+            lapack = zheevd if np.iscomplexobj(matrix) else dsyevd
+            values, vectors, info = lapack(matrix)
+            if info != 0:
+                values, vectors = np.linalg.eigh(matrix)
+        elif eig_backend == "numpy":
+            values, vectors = np.linalg.eigh(matrix)
+        else:
+            raise ValueError("Unknown eig_backend. Expected 'zheevd' or 'numpy'.")
+    if phases is not None:
+        vectors = phases[:, None] * vectors
+    return values, vectors, labels
 
 
 def _indices_for_block_labels(labels: np.ndarray) -> List[np.ndarray]:
@@ -240,6 +321,7 @@ def _propagate_in_blocks(
     terms: List[tuple[np.ndarray, np.ndarray]],
     dt: np.ndarray,
     groups: Optional[np.ndarray] = None,
+    real: bool = False,
 ) -> None:
     """Apply `exp(-i H_b dt_b)` to every scan point, one invariant block at a time.
 
@@ -253,8 +335,10 @@ def _propagate_in_blocks(
     point to its row of `diagonal`/`coefficients`, so points sharing a
     Hamiltonian but not a timestep share its eigensolve; `None` means one row per
     point. Blocks with exactly zero amplitude in every state are skipped, which
-    is exact because the blocks are invariant.
+    is exact because the blocks are invariant. `real` states that every term is
+    exactly real, so the stacks are solved with the real eigensolver.
     """
+    dtype = np.float64 if real else np.complex128
     n_rows = diagonal.shape[0]
     if isolated.size:
         energies = diagonal[:, isolated].copy()
@@ -273,17 +357,21 @@ def _propagate_in_blocks(
     for size, members in by_size.items():
         indices = np.stack(members)  # (G, k)
         rows, columns = indices[:, :, None], indices[:, None, :]
-        parts = [(c, matrix[rows, columns]) for c, matrix in terms]
+        parts = [
+            (c, (matrix.real if real else matrix)[rows, columns]) for c, matrix in terms
+        ]
         k = np.arange(size)
         # Bound the stack to roughly 1 MB so large batches stay in cache.
         chunk = max(1, 2**16 // (indices.size * size))
         for start in range(0, n_rows, chunk):
             stop = min(start + chunk, n_rows)
-            stack = np.zeros((stop - start, *indices.shape, size), dtype=np.complex128)
+            stack = np.zeros((stop - start, *indices.shape, size), dtype=dtype)
             for coefficients, part in parts:
                 stack += coefficients[start:stop, None, None, None] * part
             stack[:, :, k, k] += diagonal[start:stop][:, indices]
             values, vectors = np.linalg.eigh(stack)
+            if real:  # the states are complex, and mixed-dtype matmul is slow
+                vectors = vectors.astype(np.complex128)
             if groups is None:
                 points = slice(start, stop)
             else:
@@ -1681,8 +1769,9 @@ class Simulator:
 
             for microwave_field in self.microwave_fields:
                 muw_hams.append(
+                    # Block detection and the evolution loop sample the same times.
                     microwave_field.get_H_t_func(
-                        self.trajectory.R_t, self.hamiltonian.QN
+                        self.trajectory.R_t, self.hamiltonian.QN, cache={}
                     )
                 )
                 # Background fields should always be at the same frequency as
@@ -1858,6 +1947,7 @@ class Simulator:
         block_eigh: bool = True,
         forward_velocities: Optional[np.ndarray] = None,
         coupling_tolerance: Optional[float] = None,
+        real_eigh: bool = True,
     ) -> MicrowaveScanResult:
         """Run a batched microwave scan reusing the slow diagonalization.
 
@@ -2031,6 +2121,23 @@ class Simulator:
               path the layout bounds each beating field over all beat phases.
               Converge `N_steps` separately: the frozen propagator still has to
               resolve the beat.
+
+        real_eigh:
+            Solve real matrices with the real eigensolver when the Hamiltonian
+            is exactly real, which is faster and not an approximation. True by
+            default; False always uses the complex solver.
+
+            - Applies when all DC and microwave fields lie in the x-z plane, or
+              all in the y-z plane, and to circular light. The y-z case uses a
+              phase `i**mF` per basis state, equivalent to rotating the axes
+              about z.
+            - Any other field, however small, makes the Hamiltonian complex, and
+              those timesteps use the complex solver. So do the multitone
+              same-manifold path and `propagator="magnus"`.
+            - Final states agree with `real_eigh=False` to solver roundoff (about
+              3e-8), not bitwise. As with `eig_backend`, labelled probabilities
+              of levels closer than about 0.1 Hz can move more, because the
+              eigenvectors of such a pair are only defined up to a rotation.
         """
         # Validate here, not only in the loops, so a bad name is rejected before
         # any work is done rather than on the first timestep.
@@ -2144,6 +2251,7 @@ class Simulator:
                 allow_multitone_same_manifold=allow_multitone_same_manifold,
                 block_eigh=block_eigh,
                 coupling_tolerance=coupling_tolerance,
+                real_eigh=real_eigh,
                 blas_threads=blas_threads,
                 step_density=step_density,
                 step_density_order=step_density_order,
@@ -2153,9 +2261,12 @@ class Simulator:
             )
 
         # Build per-microwave H_mu(t) functions (shared across batch)
+        # Block detection and the evolution loop sample the same times, so the
+        # beam amplitude and polarization are kept from the first pass.
+        field_caches: List[dict] = [{} for _ in self.microwave_fields]
         muw_hams = [
-            mw.get_H_t_func(self.trajectory.R_t, self.hamiltonian.QN)
-            for mw in self.microwave_fields
+            mw.get_H_t_func(self.trajectory.R_t, self.hamiltonian.QN, cache=cache)
+            for mw, cache in zip(self.microwave_fields, field_caches)
         ]
 
         # Build the rotating-frame shift, deduplicated by frequency. Shared with
@@ -2186,8 +2297,10 @@ class Simulator:
 
         if multitone_jes:
             component_hams = [
-                mw.get_H_t_components_func(self.trajectory.R_t, self.hamiltonian.QN)
-                for mw in self.microwave_fields
+                mw.get_H_t_components_func(
+                    self.trajectory.R_t, self.hamiltonian.QN, cache=cache
+                )
+                for mw, cache in zip(self.microwave_fields, field_caches)
             ]
             ref_field_for_je = {
                 je: indices[0]
@@ -2244,6 +2357,13 @@ class Simulator:
                     ),
                 )
         else:
+            real_phases = (
+                _find_real_phases(
+                    [H_t, *muw_hams], t_array, time_sampling, self.hamiltonian.QN
+                )
+                if real_eigh and propagator == "frozen"
+                else None
+            )
             with limit_blas_threads(blas_threads):
                 (
                     psis_final,
@@ -2273,6 +2393,7 @@ class Simulator:
                         if coupling_tolerance is None
                         else {"coupling_tolerance": coupling_tolerance}
                     ),
+                    **({} if real_phases is None else {"real_phases": real_phases}),
                 )
 
         return MicrowaveScanResult(
@@ -2316,6 +2437,7 @@ class Simulator:
         block_eigh: bool = True,
         forward_velocities: Optional[np.ndarray] = None,
         coupling_tolerance: Optional[float] = None,
+        real_eigh: bool = True,
     ) -> MicrowaveScanResult:
         propagator = _normalize_propagator(propagator)
         batch = int(detunings_hz.shape[0])
@@ -2340,6 +2462,7 @@ class Simulator:
                 propagator=propagator,
                 block_eigh=block_eigh,
                 coupling_tolerance=coupling_tolerance,
+                real_eigh=real_eigh,
                 forward_velocities=forward_velocities,
             )
 
@@ -2365,6 +2488,7 @@ class Simulator:
                 propagator=propagator,
                 block_eigh=block_eigh,
                 coupling_tolerance=coupling_tolerance,
+                real_eigh=real_eigh,
                 forward_velocities=None if forward_velocities is None else forward_velocities[indices],
             )
 
@@ -2426,6 +2550,7 @@ class Simulator:
         eigen_blocks: Optional[List[np.ndarray]] = None,
         time_scales: Optional[np.ndarray] = None,
         coupling_tolerance: Optional[float] = None,
+        real_phases: Optional[np.ndarray] = None,
     ):
         """Batched microwave evolution with shared slow diagonalization.
 
@@ -2513,18 +2638,9 @@ class Simulator:
 
             # Shared slow Hamiltonian diagonalization (once per timestep)
             H_slow_i = H_slow_t(t_sample)
-            if eigen_blocks is not None:
-                D, V, slow_labels = _eigh_in_blocks(
-                    H_slow_i, eigen_blocks, eig_backend
-                )
-            elif eig_backend == "zheevd":
-                D, V, info = zheevd(H_slow_i)
-                if info != 0:
-                    D, V = np.linalg.eigh(H_slow_i)
-            elif eig_backend == "numpy":
-                D, V = np.linalg.eigh(H_slow_i)
-            else:
-                raise ValueError("Unknown eig_backend. Expected 'zheevd' or 'numpy'.")
+            D, V, slow_labels = _slow_eigh(
+                H_slow_i, eigen_blocks, eig_backend, real_phases
+            )
 
             # Track eigenvectors (for probabilities/monitor semantics)
             Es, evecs = D, V
@@ -2535,6 +2651,11 @@ class Simulator:
             # Pre-rotate each microwave field into the slow-eigenbasis (shared across batch)
             Vh = V.conj().T
             H_mu_rot = [Vh @ H_mu_t(t_sample) @ V for H_mu_t in muw_hams]
+            # Checked every step, exactly, so a field that is complex only for
+            # part of the trajectory is solved as complex there.
+            real = real_phases is not None and not any(
+                H_rot_j.imag.any() for H_rot_j in H_mu_rot
+            )
 
             # The per-point propagator is U = A diag(ph) A^dagger with A = V @ V_rot,
             # which factors as V (V_rot diag(ph) V_rot^dagger) V^dagger. V is shared
@@ -2562,10 +2683,14 @@ class Simulator:
                     coupling_bound, D, shift_lo, shift_hi, coupling_tolerance
                 )
 
-            # Independent blocks, exact or approximate: solve them stacked across
-            # the batch. The loop below handles full-size solves and Magnus.
-            if coupled is None and propagator == "frozen" and rotating_blocks is not None:
-                coupled = np.empty(0, dtype=np.int64), rotating_blocks
+            # Independent blocks, exact or approximate, and real full-size
+            # problems: solve them stacked across the batch. The loop below
+            # handles complex full-size solves and Magnus.
+            if coupled is None and propagator == "frozen":
+                if rotating_blocks is not None:
+                    coupled = np.empty(0, dtype=np.int64), rotating_blocks
+                elif real:
+                    coupled = np.empty(0, dtype=np.int64), [np.arange(n)]
             if coupled is not None:
                 _propagate_in_blocks(
                     psis_slow,
@@ -2577,6 +2702,7 @@ class Simulator:
                     ],
                     dt * velocity_scales,
                     None if time_scales is None else solve_groups,
+                    real=real,
                 )
                 psis_batch = psis_slow @ V.T
                 V_ref = evecs
