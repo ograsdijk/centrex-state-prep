@@ -26,6 +26,10 @@ uv pip install -e .  # editable install of the package itself
 That installs `centrex_tlf`, which supplies the TlF Hamiltonians and state
 machinery, along with the rest of the dependencies.
 
+`centrex-tlf` 0.4.1 publishes a Windows wheel for Python 3.13 only. On other Windows
+Python versions `uv` builds it from source, which needs a Rust toolchain and takes
+about a minute the first time.
+
 To run the notebooks:
 
 ```bash
@@ -142,7 +146,8 @@ and when it does not.
 
 `Simulator.run()` and `run_microwave_scan()` automatically detect exact
 Hamiltonian blocks and diagonalize them independently when the detected split
-is substantial. Detection includes the active field and microwave couplings
+is substantial. Scans solve equal-size blocks stacked across scan points and
+skip blocks that hold no population. Detection includes the active field and microwave couplings
 across the sampled trajectory, so transverse terms or differently oriented
 microwaves can merge blocks. Use `block_eigh=False` to force dense eigensolves.
 
@@ -150,7 +155,8 @@ microwaves can merge blocks. Use `block_eigh=False` to force dense eigensolves.
 that restricts each scan point's eigensolve to the slow eigenstates the
 microwaves couple appreciably. The slow Hamiltonian is still solved in the full
 basis, so it is not a basis truncation, and it also helps with non-collinear
-fields where no exact blocks exist. Check a new setup against the default
+fields where no exact blocks exist, and with an RC tone on the multitone path.
+Check a new setup against the default
 (`None`) first; see the docstring and `PERFORMANCE_BENCHMARK_RESULTS.md`.
 
 For a cascade using distinct microwave carriers, list fields in low-to-high

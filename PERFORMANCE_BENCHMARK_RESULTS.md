@@ -1,5 +1,41 @@
 # Performance Benchmark Results
 
+## Stacked per-point block solves in the CPU scan (2026-12-23)
+
+`run_microwave_scan` now assembles and diagonalizes equal-size blocks as one
+stack across scan points (`_propagate_in_blocks`), instead of assembling an
+`n x n` matrix and calling LAPACK from Python per point and block. It applies to
+exact blocks (`block_eigh`, the default) and to `coupling_tolerance`, on both the
+single-tone and the multitone path. Blocks with exactly zero amplitude are
+skipped. `coupling_tolerance` is newly supported on the multitone path. Full-size
+per-point solves and Magnus are unchanged.
+
+Before is revision `a8050d7`. 50 points, 100 steps, 64 states, one worker, one
+BLAS thread, one warmup and five interleaved repeats, sample standard deviations:
+
+| Case | Before | After | Speedup | Max ΔP |
+| --- | ---: | ---: | ---: | ---: |
+| SPA2, default | 0.678 ± 0.018 s | 0.331 ± 0.011 s | 2.05× | 8.1e-9 |
+| SPA2, `tol=1e-8` | 0.551 ± 0.027 s | 0.245 ± 0.005 s | 2.24× | 2.3e-9 |
+| SPA2, 10 detunings × 5 velocities, default | 0.280 ± 0.013 s | 0.190 ± 0.010 s | 1.48× | 1.7e-8 |
+| SPA1+SPA2+own backgrounds, default | 0.745 ± 0.024 s | 0.387 ± 0.020 s | 1.92× | 1.2e-9 |
+| SPA1+SPA2+own backgrounds, default → `tol=1e-8` | 0.788 ± 0.039 s | 0.319 ± 0.012 s | 2.47× | 5.3e-10 |
+| Same plus RC tone, default → `tol=1e-8` | 1.910 ± 0.056 s | 0.805 ± 0.053 s | 2.37× | 7.9e-10 |
+| Same plus RC tone, default | 1.960 ± 0.231 s | 1.928 ± 0.210 s | unproven | 0 |
+
+The RC tone is on J=1→2 at -7.4 MHz with `z + 0.4 y` polarization. It merges the
+exact blocks into one 64-state block, so the default gains nothing there.
+Backgrounds are always on at 1/35 of the peak intensity.
+
+With `workers=8`, 100 points and 1,000 steps, four runs per version in alternating
+processes: SPA2 default 3.03–3.17 → 2.01–2.13 s (about 1.5×); SPA2 plus own and
+RC backgrounds, default → `tol=1e-8`, 7.31–7.92 → 3.41–3.67 s (about 2.2×).
+
+Maximum physical state infidelity against the previous code was 5.8e-13. These are
+same-grid agreement checks, not timestep-convergence claims: 100 steps does not
+resolve the RC beat. Tracked-label populations differ by up to 2e-7 between dense
+and block solves of near-degenerate levels; that predates this change.
+
 ## CPU coupled-subspace solves: `coupling_tolerance` (2026-11-11)
 
 `run_microwave_scan(..., coupling_tolerance=...)` restricts each scan point's

@@ -6,10 +6,10 @@ resolution-markers = [
     "python_full_version >= '3.14' and sys_platform == 'emscripten'",
     "python_full_version >= '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'win32'",
-    "python_full_version < '3.12' and sys_platform == 'win32'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 
@@ -109,7 +109,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "astropy", specifier = ">=7.1.0" },
-    { name = "centrex-tlf", specifier = ">=0.2.7" },
+    { name = "centrex-tlf", specifier = ">=0.4.1" },
     { name = "dill" },
     { name = "ipykernel", specifier = ">=6.30.1" },
     { name = "joblib", specifier = ">=1.5.1" },
@@ -129,27 +129,26 @@ dev = [{ name = "pytest", specifier = ">=9.1.1" }]
 
 [[package]]
 name = "centrex-tlf"
-version = "0.2.7"
+version = "0.4.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "matplotlib" },
     { name = "numpy" },
     { name = "pandas", version = "2.3.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14'" },
     { name = "pandas", version = "3.0.3", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.14'" },
+    { name = "psutil" },
     { name = "scipy" },
     { name = "sympy" },
+    { name = "threadpoolctl" },
     { name = "typing-extensions" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/fa/86/af06d6f2206cc9713d341752142eaacdfef053364704c617e78a7ab1b6a2/centrex_tlf-0.4.1.tar.gz", hash = "sha256:a3bd1d33558ba98aeb1226728fd4c43c11dd503c529c42e429d015269a11e52b", size = 866460, upload-time = "2026-11-21T20:40:30.163Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7f/56/46e36c40d346f3c70e48402e3562692764f35c851d2dfed870ee477e42ba/centrex_tlf-0.2.7-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:37f4a7ffb2cd03b3254cbafcb509323b71a2e87802e8d8a0d159b989e2d6668b", size = 899448, upload-time = "2026-09-23T22:56:02.706Z" },
-    { url = "https://files.pythonhosted.org/packages/2d/44/9c98917f5482c975bbb06e67ab24ba6946c9d31919e428a3edb088ded9fb/centrex_tlf-0.2.7-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:cf1b85c09b682e59006d12057a21c71e8f6a50be9fe2112768d8bb7a4356c820", size = 984393, upload-time = "2026-09-23T22:56:03.896Z" },
-    { url = "https://files.pythonhosted.org/packages/cb/f9/c52bb019d0f79082523d514b83ab84050d02ae2d53c3431c029f8e6a1501/centrex_tlf-0.2.7-cp311-cp311-win_amd64.whl", hash = "sha256:f61dbab8a452666cd0ad23ed3c4721527943a2342a38f195f066fdb9d6916c4d", size = 895448, upload-time = "2026-09-23T22:56:05.009Z" },
-    { url = "https://files.pythonhosted.org/packages/16/cb/2fae9d0db9ef0b0b7b312967fd8e2ed3ceb76fd87c1ad072c5444c25a778/centrex_tlf-0.2.7-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:c99a8f400004ee02b8c9b13bade3e623fef010381c81262ecef25d79cf95ee94", size = 897755, upload-time = "2026-09-23T22:56:06.257Z" },
-    { url = "https://files.pythonhosted.org/packages/09/f1/c82c2bdde445cd96c5a4aac08fa6c0d5fedb1383679c79ef6a7f6e653884/centrex_tlf-0.2.7-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:499b8c04a0e7483803df5f6559fb2f348535eb79a85114f940f2424a587ad856", size = 982609, upload-time = "2026-09-23T22:56:07.609Z" },
-    { url = "https://files.pythonhosted.org/packages/e3/2c/5bf127c4e269787d4d371738f47db797b5402f7d13bbe5ce8bb5c85c99b9/centrex_tlf-0.2.7-cp312-cp312-win_amd64.whl", hash = "sha256:508c1818afdf053218cfa96105faacfe8bdc8ee16165eff92374875e7afca7e6", size = 891731, upload-time = "2026-09-23T22:56:08.685Z" },
-    { url = "https://files.pythonhosted.org/packages/9f/b4/2894793bff271956dd40f484fb05f3d2a831b89a93db53f51028402219f1/centrex_tlf-0.2.7-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:390328b3b00df5c845cd743e7e2890ea22335aa0ae31d2f5cc93c775295578ad", size = 899613, upload-time = "2026-09-23T22:56:09.818Z" },
-    { url = "https://files.pythonhosted.org/packages/a8/5e/097fb2ca647be3386c7ab951d440e4b6c5d4903245c153983bb604dc7208/centrex_tlf-0.2.7-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:8108771fa00c944eb25582aaf5df3ae684911440b2a7c33636eaa0584456ca7d", size = 983982, upload-time = "2026-09-23T22:56:11.074Z" },
-    { url = "https://files.pythonhosted.org/packages/94/6f/98887ed597c3ef5c5d1d1778f44a0af1c96cf8061ca36e02ce93ed79424b/centrex_tlf-0.2.7-cp313-cp313-win_amd64.whl", hash = "sha256:d7ea5c587f59a54937e7d77dde15ce57c42b5cb4f65ae710dbe8f3347c703c5e", size = 894087, upload-time = "2026-09-23T22:56:12.651Z" },
+    { url = "https://files.pythonhosted.org/packages/7b/e0/2bb45f3185bbc07e3e35b88c1d9c8ee717661b084cd2c53c9be610c7315a/centrex_tlf-0.4.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:faac9e1468dd0586f43f0a043130d3ee1a316a77dabfe80068250a6ae0c9358a", size = 1162317, upload-time = "2026-11-21T20:33:48.057Z" },
+    { url = "https://files.pythonhosted.org/packages/30/a2/8c6132ee6f5db0477ae7f9f18418bbf858d2c0b64919dc585d2365a54d37/centrex_tlf-0.4.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:49f596e72cdf9182187e0f4dfa50d7f12a67402a5cc39c478ec50c1a143c4a34", size = 1159802, upload-time = "2026-11-21T20:33:49.177Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/71/05c8b7b6cdc4938cde57257d37a81952a9fa1409b3e2cbca90b021f4a5e0/centrex_tlf-0.4.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:f63222f2fac32b120ac7f101b80c905809dfa7e6bd883262f7bcb22c137222f6", size = 1161728, upload-time = "2026-11-21T20:33:50.358Z" },
+    { url = "https://files.pythonhosted.org/packages/9c/f4/6e2b30db9825ecd29bb3c630b95a75926860c887c987ccefc4f274159f79/centrex_tlf-0.4.1-cp313-cp313-win_amd64.whl", hash = "sha256:f22679ecee676d0bf41e57966dbc3a58ce5f930535ad31eb6d4e8fd592700af7", size = 1560961, upload-time = "2026-11-21T20:33:51.459Z" },
+    { url = "https://files.pythonhosted.org/packages/e0/25/4e217efb4e669f2f077fe09e1ed4c48d7d23ca3491e244e82907911a6abe/centrex_tlf-0.4.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:1dcde276cd9e20d7ce088296331b402f55dc7ce29c8c0023d34d7197b6031781", size = 1161165, upload-time = "2026-11-21T20:33:52.656Z" },
 ]
 
 [[package]]
@@ -1282,10 +1281,10 @@ version = "3.0.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'win32'",
-    "python_full_version < '3.12' and sys_platform == 'win32'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform == 'emscripten'",
-    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version >= '3.12' and python_full_version < '3.14' and sys_platform != 'emscripten' and sys_platform != 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'win32'",
+    "python_full_version < '3.12' and sys_platform == 'emscripten'",
     "python_full_version < '3.12' and sys_platform != 'emscripten' and sys_platform != 'win32'",
 ]
 dependencies = [
