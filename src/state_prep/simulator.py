@@ -232,41 +232,70 @@ def _coupled_eigen_blocks(
     return isolated, blocks
 
 
-def _solve_coupled_blocks(
-    matrix: np.ndarray,
-    isolated: np.ndarray,
-    blocks: List[np.ndarray],
-    eig_backend: str,
-) -> tuple[np.ndarray, list]:
-    """Diagonalize only the coupled blocks of a rotating-frame Hamiltonian."""
-    solutions = []
-    for indices in blocks:
-        submatrix = np.ascontiguousarray(matrix[indices[:, None], indices])
-        if eig_backend == "zheevd":
-            values, vectors, info = zheevd(submatrix)
-            if info != 0:
-                values, vectors = np.linalg.eigh(submatrix)
-        elif eig_backend == "numpy":
-            values, vectors = np.linalg.eigh(submatrix)
-        else:
-            raise ValueError("Unknown eig_backend. Expected 'zheevd' or 'numpy'.")
-        solutions.append((indices, values, vectors))
-    return matrix.diagonal().real[isolated], solutions
-
-
-def _apply_coupled_solution(
+def _propagate_in_blocks(
     psis: np.ndarray,
     isolated: np.ndarray,
-    solution: tuple[np.ndarray, list],
-    dt: float,
+    blocks: List[np.ndarray],
+    diagonal: np.ndarray,
+    terms: List[tuple[np.ndarray, np.ndarray]],
+    dt: np.ndarray,
+    groups: Optional[np.ndarray] = None,
 ) -> None:
-    """Propagate `psis` (S, n) in place with a `_solve_coupled_blocks` result."""
-    isolated_energies, solutions = solution
-    psis[:, isolated] *= np.exp(-1j * isolated_energies * dt)
-    for indices, values, vectors in solutions:
-        tmp = psis[:, indices] @ vectors.conj()
-        tmp *= np.exp(-1j * values * dt)
-        psis[:, indices] = tmp @ vectors.T
+    """Apply `exp(-i H_b dt_b)` to every scan point, one invariant block at a time.
+
+    `H_b = diag(diagonal[b]) + sum_t coefficients_t[b] * matrix_t`, for `terms` a
+    list of `(coefficients, matrix)`. `isolated` states only acquire a phase.
+    Blocks of equal size are assembled and diagonalized as one stack across scan
+    points, which avoids both the full `n x n` assembly and a Python-level LAPACK
+    call for each point and block.
+
+    `psis` has shape `(B, S, n)` and is modified in place. `groups` maps each
+    point to its row of `diagonal`/`coefficients`, so points sharing a
+    Hamiltonian but not a timestep share its eigensolve; `None` means one row per
+    point. Blocks with exactly zero amplitude in every state are skipped, which
+    is exact because the blocks are invariant.
+    """
+    n_rows = diagonal.shape[0]
+    if isolated.size:
+        energies = diagonal[:, isolated].copy()
+        for coefficients, matrix in terms:
+            energies += (coefficients[:, None] * matrix.diagonal()[isolated]).real
+        if groups is not None:
+            energies = energies[groups]
+        psis[:, :, isolated] *= np.exp(-1j * energies * dt[:, None])[:, None, :]
+
+    populated = psis.any(axis=(0, 1))
+    by_size: dict[int, list[np.ndarray]] = {}
+    for block in blocks:
+        if populated[block].any():
+            by_size.setdefault(len(block), []).append(block)
+
+    for size, members in by_size.items():
+        indices = np.stack(members)  # (G, k)
+        rows, columns = indices[:, :, None], indices[:, None, :]
+        parts = [(c, matrix[rows, columns]) for c, matrix in terms]
+        k = np.arange(size)
+        # Bound the stack to roughly 1 MB so large batches stay in cache.
+        chunk = max(1, 2**16 // (indices.size * size))
+        for start in range(0, n_rows, chunk):
+            stop = min(start + chunk, n_rows)
+            stack = np.zeros((stop - start, *indices.shape, size), dtype=np.complex128)
+            for coefficients, part in parts:
+                stack += coefficients[start:stop, None, None, None] * part
+            stack[:, :, k, k] += diagonal[start:stop][:, indices]
+            values, vectors = np.linalg.eigh(stack)
+            if groups is None:
+                points = slice(start, stop)
+            else:
+                points = np.flatnonzero((groups >= start) & (groups < stop))
+                values = values[groups[points] - start]
+                vectors = vectors[groups[points] - start]
+            states = psis[points]
+            tmp = states[:, :, indices].transpose(0, 2, 1, 3) @ vectors.conj()
+            tmp *= np.exp(-1j * values * dt[points, None, None])[:, :, None, :]
+            states[:, :, indices] = (tmp @ vectors.swapaxes(-1, -2)).transpose(0, 2, 1, 3)
+            if groups is not None:
+                psis[points] = states
 
 
 def _sample_offset(time_sampling: str) -> float:
@@ -1971,6 +2000,9 @@ class Simulator:
             all configured microwave fields; detunings are diagonal and power
             prefactors do not change the coupling support. Dense eigensolves are
             used when no split is found. Set False to force dense solves.
+            Per-point blocks are solved stacked across the batch with
+            `np.linalg.eigh`; `eig_backend` selects the solver for the slow
+            Hamiltonian and for dense per-point solves.
 
         coupling_tolerance:
             `None` (default) solves the full rotating-frame eigenproblem for
@@ -1995,8 +2027,10 @@ class Simulator:
             - The block layout is chosen once per timestep for the batch being
               run, so `workers>1` chunks may choose different layouts. Results
               then agree with the serial run to the tolerance, not bitwise.
-            - Requires `propagator="frozen"`; not available on the multitone
-              same-manifold path.
+            - Requires `propagator="frozen"`. On the multitone same-manifold
+              path the layout bounds each beating field over all beat phases.
+              Converge `N_steps` separately: the frozen propagator still has to
+              resolve the beat.
         """
         # Validate here, not only in the loops, so a bad name is rejected before
         # any work is done rather than on the first timestep.
@@ -2095,10 +2129,6 @@ class Simulator:
                 "run_microwave_scan found different microwave frequencies on the same "
                 f"excited-J manifold(s) {multitone_jes}. Use "
                 "allow_multitone_same_manifold=True to enable the two-tone path."
-            )
-        if multitone_jes and coupling_tolerance is not None:
-            raise ValueError(
-                "coupling_tolerance is not supported on the multitone same-manifold path"
             )
         if workers != 1 and batch > 1:
             return self._run_microwave_scan_parallel_loky(
@@ -2206,6 +2236,12 @@ class Simulator:
                     time_sampling=time_sampling,
                     propagator=propagator,
                     eigen_blocks=eigen_blocks,
+                    # Passed only when set; see the single-tone call below.
+                    **(
+                        {}
+                        if coupling_tolerance is None
+                        else {"coupling_tolerance": coupling_tolerance}
+                    ),
                 )
         else:
             with limit_blas_threads(blas_threads):
@@ -2415,10 +2451,11 @@ class Simulator:
 
         velocity_scales = np.ones(batch) if time_scales is None else time_scales
         solve_groups = np.arange(batch)
+        solve_rows = slice(None)
         if time_scales is not None:
-            _, solve_groups = np.unique(
+            _, solve_rows, solve_groups = np.unique(
                 np.concatenate((coupling_scales, D_mu_diag_batch), axis=1),
-                axis=0, return_inverse=True,
+                axis=0, return_index=True, return_inverse=True,
             )
 
         # Calculate Hamiltonian at tini
@@ -2525,15 +2562,30 @@ class Simulator:
                     coupling_bound, D, shift_lo, shift_hi, coupling_tolerance
                 )
 
+            # Independent blocks, exact or approximate: solve them stacked across
+            # the batch. The loop below handles full-size solves and Magnus.
+            if coupled is None and propagator == "frozen" and rotating_blocks is not None:
+                coupled = np.empty(0, dtype=np.int64), rotating_blocks
+            if coupled is not None:
+                _propagate_in_blocks(
+                    psis_slow,
+                    *coupled,
+                    D + D_mu_diag_batch[solve_rows],
+                    [
+                        (coupling_scales[solve_rows, j], H_rot_j)
+                        for j, H_rot_j in enumerate(H_mu_rot)
+                    ],
+                    dt * velocity_scales,
+                    None if time_scales is None else solve_groups,
+                )
+                psis_batch = psis_slow @ V.T
+                V_ref = evecs
+                continue
+
             solved = {}
             for b in range(batch):
                 dt_point = dt * velocity_scales[b]
                 group = int(solve_groups[b])
-                if coupled is not None and group in solved:
-                    _apply_coupled_solution(
-                        psis_slow[b], coupled[0], solved[group], dt_point
-                    )
-                    continue
                 if propagator == "frozen" and group in solved:
                     D_rot, V_rot = solved[group]
                     tmp2 = psis_slow[b] @ V_rot.conj()
@@ -2569,23 +2621,8 @@ class Simulator:
                 H_rot.flat[diag_idx] += D
                 H_rot.flat[diag_idx] += D_mu_diag_batch[b]
 
-                if coupled is not None:
-                    solution = _solve_coupled_blocks(
-                        H_rot, coupled[0], coupled[1], eig_backend
-                    )
-                    if time_scales is not None:
-                        solved[group] = solution
-                    _apply_coupled_solution(
-                        psis_slow[b], coupled[0], solution, dt_point
-                    )
-                    continue
-
                 # Diagonalize rotating-frame Hamiltonian (per scan point)
-                if eigen_blocks is not None:
-                    D_rot, V_rot, _ = _eigh_in_blocks(
-                        H_rot, rotating_blocks, eig_backend
-                    )
-                elif eig_backend == "zheevd":
+                if eig_backend == "zheevd":
                     D_rot, V_rot, info_rot = zheevd(H_rot)
                     if info_rot != 0:
                         D_rot, V_rot = np.linalg.eigh(H_rot)
@@ -2639,8 +2676,11 @@ class Simulator:
         propagator: str = "frozen",
         eigen_blocks: Optional[List[np.ndarray]] = None,
         time_scales: Optional[np.ndarray] = None,
+        coupling_tolerance: Optional[float] = None,
     ):
         """Batched shared-slow evolution with beat phases for same-manifold tones."""
+        if coupling_tolerance is not None and propagator != "frozen":
+            raise ValueError("coupling_tolerance requires propagator='frozen'")
         # `"frozen"` freezes `H` at the sample point and exponentiates that
         # frozen matrix exactly, by eigendecomposition. `"magnus"` integrates `H`
         # across the step and exponentiates by Taylor series. Both are
@@ -2709,6 +2749,9 @@ class Simulator:
         last_evecs = V_ref
         sample_offset = _sample_offset(time_sampling)
         gap_tracker = LabelGapTracker(len(self.hamiltonian.QN))
+        if coupling_tolerance is not None:
+            shift_lo, shift_hi = _shift_difference_bounds(D_mu_diag_batch)
+            max_coupling_scales = np.abs(coupling_scales).max(axis=0)
         for i, t in enumerate(tqdm(t_array[:-1], disable=not progress)):
             dt = t_array[i + 1] - t_array[i]
             t_sample = t + sample_offset * dt
@@ -2759,6 +2802,41 @@ class Simulator:
                 _indices_for_block_labels(slow_labels)
                 if eigen_blocks is not None else None
             )
+
+            # See the single-tone loop. The beat phases differ between points but
+            # have unit modulus, so `|upper| + |lower|` bounds a beating field's
+            # coupling at every point and one layout serves the whole batch.
+            coupled = None
+            if coupling_tolerance is not None:
+                coupling_bound = np.zeros((n, n))
+                for field_idx in static_field_indices:
+                    coupling_bound += max_coupling_scales[field_idx] * np.abs(
+                        upper_rot[field_idx] + lower_rot[field_idx]
+                    )
+                for field_idx, _ in beat_phases:
+                    coupling_bound += max_coupling_scales[field_idx] * (
+                        np.abs(upper_rot[field_idx]) + np.abs(lower_rot[field_idx])
+                    )
+                coupled = _coupled_eigen_blocks(
+                    coupling_bound, D, shift_lo, shift_hi, coupling_tolerance
+                )
+            elif propagator == "frozen" and rotating_blocks is not None:
+                coupled = np.empty(0, dtype=np.int64), rotating_blocks
+            if coupled is not None:
+                terms = [
+                    (coupling_scales[:, field_idx], upper_rot[field_idx] + lower_rot[field_idx])
+                    for field_idx in static_field_indices
+                ]
+                for field_idx, phases in beat_phases:
+                    scaled = coupling_scales[:, field_idx] * phases
+                    terms.append((scaled, upper_rot[field_idx]))
+                    terms.append((scaled.conj(), lower_rot[field_idx]))
+                _propagate_in_blocks(
+                    psis_slow, *coupled, D + D_mu_diag_batch, terms, dt * velocity_scales
+                )
+                psis_batch = psis_slow @ V.T
+                V_ref = evecs
+                continue
 
             integrated_fields = {}
             for b in range(batch):
@@ -2823,11 +2901,7 @@ class Simulator:
                 H_rot.flat[diag_idx] += D
                 H_rot.flat[diag_idx] += D_mu_diag_batch[b]
 
-                if eigen_blocks is not None:
-                    D_rot, V_rot, _ = _eigh_in_blocks(
-                        H_rot, rotating_blocks, eig_backend
-                    )
-                elif eig_backend == "zheevd":
+                if eig_backend == "zheevd":
                     D_rot, V_rot, info_rot = zheevd(H_rot)
                     if info_rot != 0:
                         D_rot, V_rot = np.linalg.eigh(H_rot)

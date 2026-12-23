@@ -185,7 +185,9 @@ instead of looping `run()` whenever `H_slow(t)` is identical across points.
   every scan point, and states left uncoupled only acquire a phase. The slow
   solve stays full size, so this is not a basis truncation. It is approximate
   (unlike `block_eigh`), works with non-collinear fields, needs
-  `propagator="frozen"`, and is not available on the multitone path. With
+  `propagator="frozen"`, and also covers the multitone path, where it is the
+  only way to split the solve once a mixed-polarization tone merges the exact
+  blocks. With
   `workers > 1` results agree with serial to the tolerance, not bitwise.
   Measure with `benchmarks/bench_coupling_tolerance.py`.
 - Multiple tones shifting the same excited-J manifold are rejected unless
