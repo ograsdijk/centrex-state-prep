@@ -42,7 +42,7 @@ class Polarization:
 
             # Check that k-vector is normalized
             err_msg = "k-vector not normalized"
-            assert np.sum(np.abs(self.k_vec) ** 2) == 1.0, err_msg
+            assert np.isclose(np.sum(np.abs(self.k_vec) ** 2), 1.0, rtol=0, atol=1e-9), err_msg
 
     def get_long_pol(self, R: np.ndarray, ip: Intensity, freq: float) -> np.ndarray:
         """
@@ -490,6 +490,32 @@ def calculate_microwave_ME(state1, state2, reduced=False, pol_vec=np.array((0, 0
         return prefactor * M_r
 
 
+#: Carriers closer than this (Hz) count as one. It only absorbs rounding: a beat this
+#: slow does not advance during a trajectory.
+CARRIER_TOLERANCE_HZ = 1e-3
+
+
+def same_carrier(frequency_1: float, frequency_2: float) -> bool:
+    """Whether two microwave frequencies in Hz are the same carrier.
+
+    `np.isclose` is unsuitable here: its relative tolerance is 267 kHz at 26.7 GHz.
+    """
+    return abs(float(frequency_1) - float(frequency_2)) <= CARRIER_TOLERANCE_HZ
+
+
+def manifolds_with_several_carriers(
+    microwave_fields: List["MicrowaveField"],
+) -> List[int]:
+    """Excited J of every transition driven at more than one carrier."""
+    reference: dict = {}
+    several: List[int] = []
+    for field in microwave_fields:
+        first = reference.setdefault(field.Je, field.muW_freq)
+        if not same_carrier(field.muW_freq, first) and field.Je not in several:
+            several.append(field.Je)
+    return several
+
+
 def build_rotating_frame_shift(
     microwave_fields: List["MicrowaveField"],
     QN: List[centrex_tlf.states.UncoupledBasisState],
@@ -580,7 +606,7 @@ def build_rotating_frame_shift(
         omega = 2 * np.pi * mw.muW_freq
         group = None
         for gi, om in enumerate(unique_omegas):
-            if np.isclose(omega, om):
+            if same_carrier(mw.muW_freq, om / (2 * np.pi)):
                 group = gi
                 break
 
@@ -611,7 +637,7 @@ def build_rotating_frame_shift(
     for gi, idxs in enumerate(group_field_indices):
         base = detunings_hz[:, idxs[0]]
         for j in idxs[1:]:
-            if not np.allclose(detunings_hz[:, j], base):
+            if np.any(np.abs(detunings_hz[:, j] - base) > CARRIER_TOLERANCE_HZ):
                 raise ValueError(
                     "Microwave fields with the same muW_freq must share the same "
                     "detuning in detunings_hz. Frequency group "

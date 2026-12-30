@@ -17,7 +17,13 @@ from tqdm import tqdm
 from .electric_fields import ElectricField
 from .hamiltonians import Hamiltonian
 from .magnetic_fields import MagneticField
-from .microwaves import MicrowaveField, build_rotating_frame_shift
+from .microwaves import (
+    CARRIER_TOLERANCE_HZ,
+    MicrowaveField,
+    build_rotating_frame_shift,
+    manifolds_with_several_carriers,
+    same_carrier,
+)
 from .trajectory import Trajectory
 from .utils import (
     LabelGapTracker,
@@ -483,6 +489,10 @@ class UnresolvedBeatWarning(UserWarning):
     """The timestep is too long for the beat between two microwave tones."""
 
 
+class RepeatedInitialStateWarning(UserWarning):
+    """Several requested initial states are closest to the same eigenstate."""
+
+
 #: Largest beat phase per step, in radians, before a frozen multitone run warns.
 #: With an RC tone 7.4 MHz from the SPA2 carrier, 1.7 rad per step gave population
 #: errors of 5e-3, 3.5 rad gave 0.15 and 7 rad gave 0.85.
@@ -497,7 +507,7 @@ def _warn_unresolved_beat(phase_per_step: float, N_steps: int) -> None:
             f"timestep, which the frozen propagator does not resolve; populations can "
             f"be wrong by order 1. Use at least N_steps={needed} and check convergence.",
             UnresolvedBeatWarning,
-            stacklevel=4,
+            stacklevel=3,
         )
 
 
@@ -1092,7 +1102,7 @@ class SimulationResult:
             except Exception:
                 overlaps.append(-1.0)
                 continue
-            overlaps.append(float(np.abs(np.vdot(s_vec.conj(), vec)) ** 2))
+            overlaps.append(float(np.abs(np.vdot(s_vec, vec)) ** 2))
 
         best = int(np.argmax(overlaps))
         if overlaps[best] < 0:
@@ -1319,6 +1329,12 @@ class SimulationResult:
         weights = np.abs(np.asarray(vector, dtype=complex)) ** 2
         return float(weights @ mF / weights.sum())
 
+    def _has_definite_mF(self, vector: np.ndarray) -> bool:
+        """Whether a state vector is an mF eigenstate, i.e. no transverse field mixed it."""
+        mF = np.array([q.mJ + q.m1 + q.m2 for q in self.hamiltonian.QN], dtype=float)
+        weights = np.abs(np.asarray(vector, dtype=complex)) ** 2
+        return bool(weights @ (mF - self._tracked_mF(vector)) ** 2 < 1e-6 * weights.sum())
+
     def _check_tracked_index(
         self,
         index: int,
@@ -1327,13 +1343,20 @@ class SimulationResult:
     ) -> None:
         """Check a `V_ini`-derived index before it is used against final-time data.
 
-        Two checks, strongest first. mF is exactly conserved here, so a tracked
-        label whose final-time mF differs from the reference state's has
-        definitely moved to a different state -- that is reported unconditionally.
+        Two checks, strongest first. mF is exactly conserved while both static
+        fields point along z, so if the eigenstate has a definite mF at both ends, a
+        final-time mF that differs from the reference state's means the label has
+        moved to a different state -- that is reported unconditionally. A transverse
+        field mixes mF, and then this check does not apply.
         Otherwise, if the label crossed another level the answer merely *may* be
         wrong, which is reported once per result to avoid noise.
         """
-        if reference_vector is not None and self.V_fin is not None:
+        if (
+            reference_vector is not None
+            and self.V_fin is not None
+            and self._has_definite_mF(self.V_ini[:, index])
+            and self._has_definite_mF(self.V_fin[:, index])
+        ):
             expected = self._tracked_mF(reference_vector)
             actual = self._tracked_mF(self.V_fin[:, index])
             if abs(expected - actual) > 1e-6:
@@ -1348,33 +1371,6 @@ class SimulationResult:
                 )
                 return
 
-        if getattr(self, "_crossing_warning_issued", False):
-            return
-        flagged = self.unreliable_labels()
-        if int(index) not in flagged:
-            return
-        detail = flagged[int(index)]
-        object.__setattr__(self, "_crossing_warning_issued", True)
-        warnings.warn(
-            f"{what} resolves to tracked eigenstate {index}, which changed energy rank "
-            f"{detail['crossings']} time(s), passing within {detail['gap_hz']:.3g} Hz of "
-            f"another level at t={detail['at_time_s']:.4g} s. At such a crossing the "
-            f"population follows its diabatic branch while the adiabatic label follows "
-            f"the other, so this index may not name the state you meant "
-            f"({len(flagged)} of {self.label_gaps['crossings'].size} labels cross). "
-            f"Identify states with population(...) and quantum numbers instead. "
-            f"This warning is issued once per result.",
-            UserWarning,
-            stacklevel=3,
-        )
-
-    def _warn_if_unreliable(self, index: int, what: str) -> None:
-        """Warn once per result when a tracked label is used and crossings occurred.
-
-        Warns once rather than per call, and reports the population-wide count
-        rather than only this label: crossings here are pervasive, so a per-label
-        warning on every access would be noise.
-        """
         if getattr(self, "_crossing_warning_issued", False):
             return
         flagged = self.unreliable_labels()
@@ -1662,6 +1658,12 @@ class MicrowaveScanResult:
         weights = np.abs(np.asarray(vector, dtype=complex)) ** 2
         return float(weights @ mF / weights.sum())
 
+    def _has_definite_mF(self, vector: np.ndarray) -> bool:
+        """Whether a state vector is an mF eigenstate, i.e. no transverse field mixed it."""
+        mF = np.array([q.mJ + q.m1 + q.m2 for q in self.hamiltonian.QN], dtype=float)
+        weights = np.abs(np.asarray(vector, dtype=complex)) ** 2
+        return bool(weights @ (mF - self._tracked_mF(vector)) ** 2 < 1e-6 * weights.sum())
+
     def _check_tracked_index(
         self,
         index: int,
@@ -1670,13 +1672,20 @@ class MicrowaveScanResult:
     ) -> None:
         """Check a `V_ini`-derived index before it is used against final-time data.
 
-        Two checks, strongest first. mF is exactly conserved here, so a tracked
-        label whose final-time mF differs from the reference state's has
-        definitely moved to a different state -- that is reported unconditionally.
+        Two checks, strongest first. mF is exactly conserved while both static
+        fields point along z, so if the eigenstate has a definite mF at both ends, a
+        final-time mF that differs from the reference state's means the label has
+        moved to a different state -- that is reported unconditionally. A transverse
+        field mixes mF, and then this check does not apply.
         Otherwise, if the label crossed another level the answer merely *may* be
         wrong, which is reported once per result to avoid noise.
         """
-        if reference_vector is not None and self.V_fin is not None:
+        if (
+            reference_vector is not None
+            and self.V_fin is not None
+            and self._has_definite_mF(self.V_ini[:, index])
+            and self._has_definite_mF(self.V_fin[:, index])
+        ):
             expected = self._tracked_mF(reference_vector)
             actual = self._tracked_mF(self.V_fin[:, index])
             if abs(expected - actual) > 1e-6:
@@ -1691,33 +1700,6 @@ class MicrowaveScanResult:
                 )
                 return
 
-        if getattr(self, "_crossing_warning_issued", False):
-            return
-        flagged = self.unreliable_labels()
-        if int(index) not in flagged:
-            return
-        detail = flagged[int(index)]
-        object.__setattr__(self, "_crossing_warning_issued", True)
-        warnings.warn(
-            f"{what} resolves to tracked eigenstate {index}, which changed energy rank "
-            f"{detail['crossings']} time(s), passing within {detail['gap_hz']:.3g} Hz of "
-            f"another level at t={detail['at_time_s']:.4g} s. At such a crossing the "
-            f"population follows its diabatic branch while the adiabatic label follows "
-            f"the other, so this index may not name the state you meant "
-            f"({len(flagged)} of {self.label_gaps['crossings'].size} labels cross). "
-            f"Identify states with population(...) and quantum numbers instead. "
-            f"This warning is issued once per result.",
-            UserWarning,
-            stacklevel=3,
-        )
-
-    def _warn_if_unreliable(self, index: int, what: str) -> None:
-        """Warn once per result when a tracked label is used and crossings occurred.
-
-        Warns once rather than per call, and reports the population-wide count
-        rather than only this label: crossings here are pervasive, so a per-label
-        warning on every access would be noise.
-        """
         if getattr(self, "_crossing_warning_issued", False):
             return
         flagged = self.unreliable_labels()
@@ -1796,6 +1778,7 @@ class Simulator:
         step_density_order: int = 2,
         time_sampling: str = "mid",
         block_eigh: bool = True,
+        allow_multitone_same_manifold: bool = False,
     ):
         """
         Runs the simulation.
@@ -1897,6 +1880,14 @@ class Simulator:
             every sampled time, including every configured microwave field.
             Dense eigensolves are used when no split is found. Set False to
             force the dense path.
+
+        allow_multitone_same_manifold:
+            Allow fields with different carriers on the same J transition, for
+            example SPA2 and RC leakage. The first such field in
+            `microwave_fields` sets the rotating frame; the others beat against
+            it, as in `run_microwave_scan`. `N_steps` has to resolve the beat, or
+            `UnresolvedBeatWarning` is raised. Without this option such fields
+            raise a ValueError.
         """
         if store_every < 1:
             raise ValueError("store_every must be >= 1")
@@ -1909,44 +1900,61 @@ class Simulator:
         # Generate Hamiltonians for microwaves
         muw_hams: Optional[List[Callable[[float], np.ndarray]]] = None
         if self.microwave_fields is not None:
-            # Initialize matrix for shifting energies in rotating frame
-            D_mu = np.zeros((len(self.hamiltonian.QN), len(self.hamiltonian.QN)))
-
-            # Initialize container for Hamiltonians
-            muw_hams = []
-
-            # Container for frequencies of all microwaves
-            omegas = []
-
-            for microwave_field in self.microwave_fields:
-                muw_hams.append(
-                    # Block detection and the evolution loop sample the same times.
-                    microwave_field.get_H_t_func(
-                        self.trajectory.R_t, self.hamiltonian.QN, cache={}
-                    )
+            several = manifolds_with_several_carriers(self.microwave_fields)
+            if several and not allow_multitone_same_manifold:
+                raise ValueError(
+                    "run found different microwave frequencies on the same excited-J "
+                    f"manifold(s) {several}. Use allow_multitone_same_manifold=True "
+                    "to include the beat between them."
                 )
-                # Background fields should always be at the same frequency as
-                # as main field so don't do the shifting for them
-                # Olivier: the background field can be at a different frequency, for
-                # instance for the RC microwaves leaking through. Just check if the
-                # frequency already is present in omegas
-                if not np.any(
-                    np.isclose((2 * np.pi * microwave_field.muW_freq), omegas)
-                ):
-                    omegas.append(2 * np.pi * microwave_field.muW_freq)
-                    microwave_field.generate_D(self.hamiltonian.QN, omega=sum(omegas))
-                    if np.any((D_mu != 0) & (microwave_field.D != 0)):
-                        raise AssertionError(
-                            "Rotating frame transform failed, coupling already present between same levels."
-                        )
-                    D_mu += microwave_field.D
+
+            # Block detection and the evolution loop sample the same times.
+            field_caches: List[dict] = [{} for _ in self.microwave_fields]
+            muw_hams = [
+                field.get_H_t_func(
+                    self.trajectory.R_t, self.hamiltonian.QN, cache=cache
+                )
+                for field, cache in zip(self.microwave_fields, field_caches)
+            ]
+
+            # Rotating-frame shift, with the same convention as the scans
+            shifts, _, _ = build_rotating_frame_shift(
+                self.microwave_fields,
+                self.hamiltonian.QN,
+                np.zeros((1, len(self.microwave_fields))),
+                skip_repeated_manifolds=bool(several),
+            )
+            D_mu = np.diag(shifts[0])
+
+            # The first field on a J transition sets its frame. A field there with
+            # another carrier keeps a phase that advances at the difference frequency.
+            reference: dict = {}
+            static_hams = []
+            beating = []
+            for field, H_field_t, cache in zip(
+                self.microwave_fields, muw_hams, field_caches
+            ):
+                first = reference.setdefault(field.Je, field.muW_freq)
+                if same_carrier(field.muW_freq, first):
+                    static_hams.append(H_field_t)
+                else:
+                    components_t = field.get_H_t_components_func(
+                        self.trajectory.R_t, self.hamiltonian.QN, cache=cache
+                    )
+                    beating.append(
+                        (components_t, 2 * np.pi * (float(field.muW_freq) - float(first)))
+                    )
+            if beating:
+                fastest = max(abs(delta_omega) for _, delta_omega in beating)
+                _warn_unresolved_beat(fastest * T / (N_steps - 1), N_steps)
 
             # Generate function that gives couplings due to all microwaves
             def H_mu_tot_t(t):
-                H_mu_tot = muw_hams[0](t)
-                if len(muw_hams) > 1:
-                    for H_mu_t in muw_hams[1:]:
-                        H_mu_tot = H_mu_tot + H_mu_t(t)
+                H_mu_tot = sum(H_field_t(t) for H_field_t in static_hams)
+                for components_t, delta_omega in beating:
+                    upper, lower = components_t(t)
+                    phase = np.exp(1j * delta_omega * t)
+                    H_mu_tot = H_mu_tot + phase * upper + phase.conjugate() * lower
                 return H_mu_tot
 
         # Generate integration time array
@@ -2066,13 +2074,28 @@ class Simulator:
         # initial states
         initial_states = []
         psis = []
+        indices = []
         V = V_0
         if V is None:
             _, V = np.linalg.eigh(H_0)
         for state in self.initial_states_approx:
             idx = find_max_overlap_idx(state.state_vector(self.hamiltonian.QN), V)
+            indices.append(int(idx))
             psis.append(V[:, idx])
             initial_states.append(vector_to_state(V[:, idx], self.hamiltonian.QN))
+        repeated = sorted({idx for idx in indices if indices.count(idx) > 1})
+        if repeated:
+            groups = [[i for i, idx in enumerate(indices) if idx == level] for level in repeated]
+            warnings.warn(
+                f"Initial states {groups} (positions in the list) are closest to the same "
+                "eigenstate at the start of the trajectory, so that eigenstate is propagated more "
+                "than once and an average over the initial states counts it more than once. To "
+                "average over a set of levels, pass the eigenstates themselves, for example "
+                "`vector_to_state(V[:, i], QN)` with `V` from `numpy.linalg.eigh(hamiltonian.H_R("
+                "trajectory.Rini))`.",
+                RepeatedInitialStateWarning,
+                stacklevel=4,
+            )
         self.psis = np.array(psis)
         self.initial_states = initial_states
 
@@ -2375,17 +2398,7 @@ class Simulator:
         fields_by_je: dict[int, list[int]] = {}
         for idx, mw in enumerate(self.microwave_fields):
             fields_by_je.setdefault(mw.Je, []).append(idx)
-        multitone_jes = [
-            je
-            for je, indices in fields_by_je.items()
-            if len(
-                {
-                    round(float(self.microwave_fields[idx].muW_freq), 6)
-                    for idx in indices
-                }
-            )
-            > 1
-        ]
+        multitone_jes = manifolds_with_several_carriers(self.microwave_fields)
         if multitone_jes and not allow_multitone_same_manifold:
             raise ValueError(
                 "run_microwave_scan found different microwave frequencies on the same "
@@ -2485,9 +2498,12 @@ class Simulator:
             for field_idx, mw in enumerate(self.microwave_fields):
                 ref_idx = ref_field_for_je[mw.Je]
                 ref = self.microwave_fields[ref_idx]
-                if np.isclose(mw.muW_freq, ref.muW_freq):
+                if same_carrier(mw.muW_freq, ref.muW_freq):
                     static_field_indices.append(field_idx)
-                    if not np.allclose(det_b[:, field_idx], det_b[:, ref_idx]):
+                    if np.any(
+                        np.abs(det_b[:, field_idx] - det_b[:, ref_idx])
+                        > CARRIER_TOLERANCE_HZ
+                    ):
                         raise ValueError(
                             "Microwave fields with the same reference frequency and "
                             "excited-J manifold must share detuning in detunings_hz."
@@ -2649,9 +2665,13 @@ class Simulator:
         )
         restore_order = np.argsort(np.concatenate(chunk_indices))
 
+        # Warns once here about repeated initial states instead of in every worker.
+        self.init_state_vecs(self.hamiltonian.get_H_t_func()(0.0))
+
         def _run_chunk(indices: np.ndarray) -> MicrowaveScanResult:
             # The parent process has already warned for the whole scan.
             warnings.simplefilter("ignore", UnresolvedBeatWarning)
+            warnings.simplefilter("ignore", RepeatedInitialStateWarning)
             return self.run_microwave_scan(
                 detunings_hz=detunings_hz[indices],
                 intensity_prefactors=intensity_prefactors[indices],

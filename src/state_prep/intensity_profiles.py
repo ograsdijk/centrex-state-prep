@@ -41,7 +41,7 @@ class GaussianBeam(Intensity):
         """
         Calculates the intensity at point R.
         """
-        if not power:
+        if power is None:
             power = self.power
 
         return power * self.profile_R(R)
@@ -93,7 +93,7 @@ class BesselGaussianBeam(Intensity):
         """
         Calculates the intensity at point R.
         """
-        if not power:
+        if power is None:
             power = self.power
 
         return power * self.profile_R(R) / self.integral
@@ -106,7 +106,7 @@ class BesselGaussianBeam(Intensity):
         k = self.k
         R0 = self.R0
         w0 = self.w0
-        if not power:
+        if power is None:
             power = self.power
         # Calculate position along beam
         z = np.dot(k, R) - np.dot(k, R0)
@@ -157,10 +157,10 @@ class BesselGaussianBeam(Intensity):
         Calculates the integral of the radial intensity profile over all of space.
         """
         # Find a unit vector that is perpendicular to k
-        r_vec = (np.array([self.k[1], -self.k[0],0])
-                    /np.sqrt(self.k[1]**2+self.k[0]**2))
+        r_vec = np.cross(self.k, np.eye(3)[np.argmin(np.abs(self.k))])
+        r_vec = r_vec / np.linalg.norm(r_vec)
 
-        integrand = lambda r: r * self.profile_R(r*r_vec)
+        integrand = lambda r: r * self.profile_R(self.R0 + r * r_vec)
         integral = 2 * np.pi * quad(integrand, 0.0, np.inf, limit = 100)[0]
 
         return integral
@@ -188,7 +188,7 @@ class MeasuredBeam(Intensity):
         """
         Calculates the intensity at point R.
         """
-        if not power:
+        if power is None:
             power = self.power
 
         return power * self.profile_R(R) / self.integral

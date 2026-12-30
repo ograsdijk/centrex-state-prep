@@ -36,7 +36,7 @@ class SlowHamiltonian(Hamiltonian):
                 )
             )
         else:
-            NotImplementedError("Basis not implemented.")
+            raise NotImplementedError(f"Basis {self.basis!r} is not implemented.")
 
         self.H_R = lambda R: self.H_EB(
             self.electric_field.E_R(R), self.magnetic_field.B_R(R)

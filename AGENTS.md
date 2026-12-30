@@ -38,7 +38,7 @@ CUDA setup (see `src/state_prep_gpu/README.md`).
 invent `ruff`/`black` invocations.
 
 ```bash
-.\.venv\Scripts\python.exe -m pytest        # 564 tests with a CUDA GPU; run files in parallel
+.\.venv\Scripts\python.exe -m pytest        # 601 tests with a CUDA GPU; run files in parallel
 ```
 
 The suite covers scan agreement (shared-slow versus repeated `run()`), the
@@ -143,6 +143,21 @@ Every benchmark writes JSON with `benchmark`, `generated_at`, `environment`,
 `examples/batched_mu_scan_cpu.py` is the shortest end-to-end example; the
 notebooks under `examples/SPA`, `examples/SPB`, `examples/SPB_high_field` show
 complete workflows.
+
+### Several carriers on one J transition
+
+`run`, `run_microwave_scan` and the GPU route all include the beat between carriers.
+`run` and the scan need `allow_multitone_same_manifold=True`. Compare carriers with
+`microwaves.same_carrier`, never `np.isclose`: its default tolerance is 267 kHz at
+26.7 GHz. Compare populations in field-dressed levels; those of bare J states depend on
+the rotating frame while a DC field is on (`tests/test_several_carriers.py`).
+
+### Starting states
+
+`init_state_vecs` replaces each requested state with the closest eigenstate at the start,
+independently for each state. In a transverse B field (Earth's field) two J = 0 triplet
+states can pick the same one, which `RepeatedInitialStateWarning` reports. For averages over
+a manifold pass its eigenstates (`utils.vector_to_state(V[:, i], QN)`).
 
 ### `Simulator.run(...)` storage flags
 

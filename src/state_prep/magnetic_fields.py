@@ -28,9 +28,8 @@ class MagneticField(StaticField):
         """
         Addition of electric fields.
         """
-        assert (
-            type(other) != MagneticField
-        ), f"Can't add {type(other)} and MagneticField"
+        if not isinstance(other, MagneticField):
+            return NotImplemented
 
         B_R = lambda R: self.B_R(R) + other.B_R(R)
         return MagneticField(B_R)
@@ -47,6 +46,8 @@ class MagneticField(StaticField):
         """
         B_R = lambda R: a * self.B_R(R)
         return MagneticField(B_R)
+
+    __rmul__ = __mul__
 
     def __neg__(self):
         """

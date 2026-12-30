@@ -26,10 +26,6 @@ uv pip install -e .  # editable install of the package itself
 That installs `centrex_tlf`, which supplies the TlF Hamiltonians and state
 machinery, along with the rest of the dependencies.
 
-`centrex-tlf` 0.4.1 publishes a Windows wheel for Python 3.13 only. On other Windows
-Python versions `uv` builds it from source, which needs a Rust toolchain and takes
-about a minute the first time.
-
 To run the notebooks:
 
 ```bash
@@ -41,8 +37,8 @@ covers state preparation by adiabatic passage, `examples/SPB` and
 `examples/SPB_high_field` each hold one SPB example (low and high electric field), and
 `examples/batched_mu_scan_cpu.py` is a short end-to-end script.
 `examples/SPA/SPA1 and SPA2 with background fields and RC leakage.ipynb` shows how to
-set up several background fields, including RC tones with their own carriers, and
-how far the J basis has to go.
+set up several background fields, including RC tones with their own carriers, how far
+the J basis has to go, and how to plot the populations along the path.
 
 ## A minimal simulation
 
@@ -160,7 +156,7 @@ Microwave couplings that the DC field creates outside a tone's own pair of J
 manifolds rotate at the carrier and are dropped. Results from before 2026-12-30
 include them; see `PERFORMANCE_BENCHMARK_RESULTS.md` for the size of the error.
 
-Scans with beating tones raise `UnresolvedBeatWarning` when `N_steps` is too small
+Runs and scans with beating tones raise `UnresolvedBeatWarning` when `N_steps` is too small
 for the frozen propagator to follow the beat.
 
 `run_microwave_scan(..., coupling_tolerance=1e-8)` is an opt-in approximation
@@ -180,9 +176,22 @@ use the complex solver automatically. Use `real_eigh=False` to always do so.
 For a cascade using distinct microwave carriers, list fields in low-to-high
 rotational order (for example J = 0 -> 1, then J = 1 -> 2). The rotating-frame
 shift for an upper rung includes the carrier and detuning of every rung below it.
-Fields sharing a carrier define one rotating-frame rung; use
-`allow_multitone_same_manifold=True` only for distinct carriers addressing the
-same excited-J manifold.
+Fields sharing a carrier define one rotating-frame rung. Distinct carriers on the
+same J transition, such as an RC tone next to SPA2, beat with each other: pass
+`allow_multitone_same_manifold=True` to `run` or `run_microwave_scan` to include them.
+Carriers more than 1 mHz apart count as distinct.
+
+## Starting states
+
+Each requested initial state is replaced by the eigenstate closest to it at the
+start of the path. A transverse magnetic field mixes the J = 0 triplet, and then two
+named states can pick the same eigenstate; this raises `RepeatedInitialStateWarning`.
+To average over a set of levels, pass the eigenstates themselves:
+
+```python
+_, V = np.linalg.eigh(hamiltonian.H_R(trajectory.Rini))
+initial_states = [sp.utils.vector_to_state(V[:, i], hamiltonian.QN) for i in range(4)]
+```
 
 ## Benchmarks
 
