@@ -293,6 +293,19 @@ class MicrowaveField:
 
         self.D = D
 
+    @staticmethod
+    def _matrix_element(state1: State, state2: State, pol_vec: np.ndarray) -> complex:
+        """
+        Angular matrix element between the two states, in either order.
+
+        With circular polarization <1|d.p|2> and <2|d.p|1> differ. The Hamiltonian
+        in `get_H_t_func` uses p with the lower J on the left, so do the same here.
+        """
+        lower, upper = sorted((state1, state2), key=lambda state: state.largest.J)
+        return calculate_ED_ME_mixed_state(
+            lower.transform_to_coupled(), upper.transform_to_coupled(), pol_vec=pol_vec
+        )
+
     def calculate_microwave_power(
         self,
         state1: State,
@@ -313,11 +326,7 @@ class MicrowaveField:
         pol_vec = self.polarization.p_R_main(R)
 
         # Calculate the angular part of the matrix element between the states
-        ME = calculate_ED_ME_mixed_state(
-            state1.transform_to_coupled(),
-            state2.transform_to_coupled(),
-            pol_vec=pol_vec,
-        )
+        ME = self._matrix_element(state1, state2, pol_vec)
 
         # Calculate the Rabi rate for P = 1W (in Hz)
         Omega1W = 2 * np.pi * np.abs(ME) * XConstants.D_TlF * E / 2
@@ -350,11 +359,7 @@ class MicrowaveField:
         pol_vec = self.polarization.p_R_main(R)
 
         # Calculate the angular part of the matrix element between the states
-        ME = calculate_ED_ME_mixed_state(
-            state1.transform_to_coupled(),
-            state2.transform_to_coupled(),
-            pol_vec=pol_vec,
-        )
+        ME = self._matrix_element(state1, state2, pol_vec)
 
         # Calculate the Rabi rate for P = 1W (in Hz)
         Omega = 2 * np.pi * np.abs(ME) * XConstants.D_TlF * E / 2

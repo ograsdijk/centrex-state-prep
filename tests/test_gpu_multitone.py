@@ -40,6 +40,7 @@ def options(device,dtype=torch.complex128):
         sample_times=tensor((grid[:-1]+grid[1:])/2,torch.float64),
         beat_angular_frequencies=tensor([[0.,7.],[0.,11.],[0.,-9.]],torch.float64),
         forward_velocities=[150.,184.,230.],reference_forward_velocity=184.,
+        manifolds=np.zeros(n,dtype=int),  # Toy levels without rotational manifolds.
         monitor_state_vectors=tensor(np.eye(n)[[0,3]]),store_every=19)
 
 
@@ -140,7 +141,7 @@ def test_nondefault_stream_and_profile_tile_weighting():
     with torch.cuda.stream(stream):
         actual = simulate(**opts,profile_timings=profile,max_eigh_matrices=9)
     torch.testing.assert_close(actual.psi_final,reference.psi_final,atol=1e-11,rtol=1e-11)
-    assert len(profile['slow_eigh_and_microwave_rotate']) == 137
+    assert len(profile['slow_eigh']) == 137
     assert len(profile['microwave_build_and_eigh']) == 137
-    assert len(profile['tracking_and_state_update']) == 6
+    assert len(profile['state_update']) == 6
     assert all(value >= 0 for times in profile.values() for value in times)

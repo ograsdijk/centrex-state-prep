@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import scipy
 from scipy import constants
+from scipy.interpolate import BSpline
 
 from .core import StaticField
 from .trajectory import Trajectory
@@ -266,6 +267,20 @@ def Ez_from_csv_offset(
     return Ez_interp
 
 
+def _load_interpolator(interp):
+    """
+    Rebuild the spline of an interpolator pickled with an older scipy, whose
+    BSpline kept its knots and coefficients under other attribute names.
+    """
+    spline = getattr(interp, "_spline", None)
+    if spline is not None and "_t" not in vars(spline) and "t" in vars(spline):
+        old = vars(spline)
+        interp._spline = BSpline(
+            old["t"], old["c"], old["k"], extrapolate=old["extrapolate"], axis=old["axis"]
+        )
+    return interp
+
+
 def E_SPB_from_pickle_old(
     path: Union[Path, str] = efield_dir
     / "SPB_Ex_interp_8_5_2021_V_r=500_V_off=110_V_ring=3700.pickle",
@@ -274,7 +289,7 @@ def E_SPB_from_pickle_old(
     Fetches an interpolation function for based on finite element simulations for SPB
     """
     with open(path, "rb") as f:
-        Ez_interp = pickle.load(f)
+        Ez_interp = _load_interpolator(pickle.load(f))
 
     return Ez_interp
 
@@ -288,7 +303,7 @@ def E_SPB_from_pickle(
     path = efield_dir / fname
 
     with open(path, "rb") as f:
-        E_interps = pickle.load(f)
+        E_interps = [_load_interpolator(interp) for interp in pickle.load(f)]
 
     E_func = lambda Z: np.array([E_interps[0](Z), E_interps[1](Z), E_interps[2](Z)])
 

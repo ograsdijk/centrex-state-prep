@@ -1,5 +1,98 @@
 # Performance Benchmark Results
 
+## Same-J fix, shared scan work and exact reduction (2026-12-30)
+
+Changes on top of `7cd26c3`, centrex-tlf 0.4.1. The same-J error described in the next section is fixed in `run`, the CPU scan and the GPU solvers: each dressed eigenvector keeps only the components in its own J manifold when microwave couplings are rotated. One tone described in two rotating frames 5 MHz apart, at 250 V/cm, now agrees to 1e-4 in population; with the terms kept the difference is 0.16 (`tests/test_same_manifold_couplings.py`). Multitone scans warn when a beat advances more than 2 rad per timestep.
+
+centrex-tlf 0.4.3 (PyPI release of 2026-12-30; 0.4.2 was not published) against 0.4.1, 10,000 steps, SPA2 and cascade: populations change by at most 8.5e-6 and carrier frequencies by at most 0.46 kHz. The timings below used 0.4.1; the project now requires 0.4.3.
+
+### CPU
+
+One BLAS thread, one warmup, interleaved repeats, sample standard deviations. Baselines are the same code without the feature (`benchmarks/bench_scan_sharing.py`). 200 steps, 12 detunings x 9 velocities, SPA2, 5 repeats:
+
+| Change | Solves | Before | After | Time saved |
+| --- | --- | ---: | ---: | ---: |
+| Identical settings on one worker (4 workers) | full | 0.642 ± 0.091 s | 0.313 ± 0.045 s | 51% |
+| Identical settings on one worker (4 workers) | exact blocks | 0.271 ± 0.018 s | 0.235 ± 0.010 s | 13% |
+| States of a velocity group rotated together | full | 0.998 ± 0.035 s | 0.640 ± 0.024 s | 36% |
+| States of a velocity group rotated together | exact blocks | 0.413 ± 0.023 s | 0.379 ± 0.010 s | 8% |
+
+Undriven J manifolds left out of the per-point solves (exact, now part of `block_eigh`), 400 steps, 5 repeats:
+
+| Case | Points | Before | After | After, with `coupling_tolerance=1e-8` |
+| --- | ---: | ---: | ---: | ---: |
+| SPA2 | 12 | 0.377 ± 0.023 s | 0.383 ± 0.020 s | 0.414 ± 0.037 s |
+| SPA2 | 100 | 1.115 ± 0.065 s | 1.029 ± 0.053 s | 1.054 ± 0.063 s |
+| Cascade | 12 | 0.384 ± 0.004 s | 0.391 ± 0.006 s | 0.412 ± 0.026 s |
+| Cascade | 100 | 1.171 ± 0.013 s | 1.099 ± 0.005 s | 1.068 ± 0.012 s |
+| SPA2, transverse B | 12 | 1.137 ± 0.043 s | 0.653 ± 0.009 s | 0.635 ± 0.002 s |
+| SPA2, transverse B | 100 | 7.530 ± 0.133 s | 3.540 ± 0.055 s | 3.166 ± 0.038 s |
+
+Populations change by at most 5e-9.
+
+- `coupling_tolerance` stays off by default: beyond the exact reduction it saves at most 11%, and it costs time on small aligned scans. It is accurate where it was untested before: at up to 7.9 kV/cm and 100 times nominal power (SPA2 and cascade, 1,500 steps), `1e-8` changes populations by at most 1e-8 and `1e-6` by at most 1e-6.
+- Cheaper block detection and reuse of the sampled DC fields were prototyped and not adopted: 7% at best, mostly 1-4% and within the scatter (500 steps, 12 and 50 points, 7 repeats).
+
+### GPU
+
+All on an idle GPU, 200 steps, one warmup, interleaved repeats. Populations agree to 1e-8.
+
+Before and after leaving undriven J manifolds out of the per-point solves (7 repeats). "Before" already solves eight timesteps together for full solves, but one at a time for exact blocks; "after" uses eight for both, so the exact-block columns contain both gains:
+
+| Case | Points | Full, before | Full, after | Exact blocks, before | Exact blocks, after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SPA2 | 12 | 0.237 ± 0.001 s | 0.154 ± 0.003 s | 0.483 ± 0.003 s | 0.148 ± 0.010 s |
+| SPA2 | 100 | 0.914 ± 0.002 s | 0.308 ± 0.002 s | 0.588 ± 0.004 s | 0.201 ± 0.003 s |
+| SPA2 | 300 | 2.504 ± 0.021 s | 0.715 ± 0.006 s | 0.972 ± 0.011 s | 0.386 ± 0.001 s |
+| Cascade | 12 | 0.238 ± 0.002 s | 0.213 ± 0.018 s | 0.501 ± 0.014 s | 0.167 ± 0.019 s |
+| Cascade | 100 | 0.916 ± 0.009 s | 0.636 ± 0.003 s | 0.599 ± 0.009 s | 0.249 ± 0.002 s |
+
+`block_eigh="auto"` still uses exact blocks only from 250 points. In these aligned cases they are now as fast or faster at 12 points too, so `block_eigh=True` is the better choice there.
+
+Final code, SPA2, full solves, 5 repeats: eight timesteps per eigensolve batch against one saves 54% for 12 settings x 9 velocities (0.349 ± 0.002 to 0.162 ± 0.003 s) and 38% for 100 points (0.497 ± 0.005 to 0.310 ± 0.003 s). Rotating a velocity group's states together has no measurable effect on the GPU (0.159 s with and without).
+
+## Limits of the stacked block solves, checked (2026-12-29)
+
+Follow-up on the limits of PR 5, at `7cd26c3` with centrex-tlf 0.4.1. No package code was changed.
+
+### Same-J microwave terms distort results in a DC field (fixed 2026-12-30, see above)
+
+The rotating-frame coupling is built as `V^H H_mu V`, with `V` the DC-field-dressed eigenvectors. The DC field mixes J, so this also produces matrix elements between states of the same J. In the lab frame those oscillate at the microwave carrier and average to zero, but the static rotating frame keeps them as a constant level shift. The single-tone CPU scan, `Simulator.run` and the GPU code all build the coupling this way (`run` reproduces the scan to 5e-11 on the worst cascade case; the GPU code was only read). In multitone scans it affects the fields on the reference carrier; beating tones average it away.
+
+- One tone described in two rotating frames disagreed by up to 0.17 in population in a stress test (strong always-on tone, 1840 m/s beam). Dropping the same-J terms reduced that to 3e-3 or less, and with no DC field the frames agree to 4e-5.
+- An exact lab-frame rigid-rotor model agrees with the version that drops them (2e-4 at every DC field tried). Keeping them gives errors of 5e-3 at dE/h = 200 MHz and 0.11 at 1000 MHz, for a 300 kHz Rabi rate.
+- At the benchmark settings (184 m/s, up to 263 V/cm) dropping them changes final populations by up to 0.017 for SPA2 and 0.13 for the SPA1+SPA2 cascade. In the worst cascade case J=2 transfer goes from 0.857 to 0.987. These are changes in total J population, not relabelling.
+- The size was confirmed without editing the solver: the unmodified multitone scan, with the rotating frame shifted by +3 or -5 MHz, converges to the values with the terms dropped. Largest remaining population difference at 40,000 / 80,000 / 160,000 steps: cascade 5.3e-3 / 1.1e-3 / 1.8e-4 (+3 MHz) and 2.0e-2 / 3.8e-3 / 1.1e-3 (-5 MHz); SPA2 1.6e-2 / 4.0e-3 / 7.8e-4 and 9.1e-2 / 2.1e-2 / 4.9e-3. One scan point each, the one with the largest change.
+
+### Timestep convergence
+
+Six points (detuning -1, 0, 0.5 MHz; background power 1 and 8 times 1/35 of the beam peak), four initial states, `coupling_tolerance=1e-8`, populations in one fixed final basis. Largest population error against the finest run (40,000 steps without RC tones, 160,000 with):
+
+| Steps | SPA2 | Cascade | SPA2 + RC J12 | Cascade + RC J01 + RC J12 |
+| ---: | ---: | ---: | ---: | ---: |
+| 5,000 | 3.1e-3 | 1.7e-3 | | |
+| 10,000 | 1.5e-4 | 2.0e-4 | 0.85 | 0.82 |
+| 20,000 | 1.7e-3 | 1.3e-5 | 1.4e-2 | 0.15 |
+| 40,000 | reference | reference | 3.3e-3 | 4.9e-3 |
+| 80,000 | | | 4.1e-4 | 5.1e-4 |
+
+RC tones sit 7.4 MHz below the zero-field line, always on, with z + 0.4y polarization; that offset is an assumption for J01. At 20,000 steps the tolerance itself changes populations by at most 1.4e-8 (not checked for the cascade with RC tones). Magnus was no more accurate than frozen at equal steps from 40,000 steps up, and took 1.4-2.0 times longer per step than frozen with the tolerance. These errors measure the timestep only; they do not include the same-J error above.
+
+### RC tones on J01
+
+Old code (`a8050d7`) and new code agree to 5e-9 in population and 6e-12 in infidelity, for the default, `coupling_tolerance=1e-8` and two workers, with and without a velocity scan (400 steps).
+
+### Remaining speedups
+
+Shares of scan time, one worker, 500 steps, from a profiler. Upper limits, not measured gains; the shares overlap.
+
+| Candidate | 12 points | 50 points |
+| --- | ---: | ---: |
+| Block detection (sampling H(t) once) | 9-27% | 4-13% |
+| Block grouping with the tolerance | 9-22% | 4-15% |
+| Field evaluation | 4-15% | 2-8% |
+| Per-point block solves | 22-45% | 37-71% |
+
 ## Real eigensolves and field reuse in the CPU scan (2026-12-23)
 
 Two changes to `run_microwave_scan`, neither of them an approximation:

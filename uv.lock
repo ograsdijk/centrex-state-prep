@@ -109,7 +109,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "astropy", specifier = ">=7.1.0" },
-    { name = "centrex-tlf", specifier = ">=0.4.1" },
+    { name = "centrex-tlf", specifier = ">=0.4.3" },
     { name = "dill" },
     { name = "ipykernel", specifier = ">=6.30.1" },
     { name = "joblib", specifier = ">=1.5.1" },
@@ -129,7 +129,7 @@ dev = [{ name = "pytest", specifier = ">=9.1.1" }]
 
 [[package]]
 name = "centrex-tlf"
-version = "0.4.1"
+version = "0.4.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "matplotlib" },
@@ -142,13 +142,20 @@ dependencies = [
     { name = "threadpoolctl" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/fa/86/af06d6f2206cc9713d341752142eaacdfef053364704c617e78a7ab1b6a2/centrex_tlf-0.4.1.tar.gz", hash = "sha256:a3bd1d33558ba98aeb1226728fd4c43c11dd503c529c42e429d015269a11e52b", size = 866460, upload-time = "2026-11-21T20:40:30.163Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a2/87/6914869499a1d1af7f9fe523f7880b5e2161f1b0c7c8a39c019e72777420/centrex_tlf-0.4.3.tar.gz", hash = "sha256:cff4df30e47b8412286fb03ad199ee776bd58bae734798166059645a9d586213", size = 413506, upload-time = "2026-12-30T10:22:47.654Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7b/e0/2bb45f3185bbc07e3e35b88c1d9c8ee717661b084cd2c53c9be610c7315a/centrex_tlf-0.4.1-cp311-cp311-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:faac9e1468dd0586f43f0a043130d3ee1a316a77dabfe80068250a6ae0c9358a", size = 1162317, upload-time = "2026-11-21T20:33:48.057Z" },
-    { url = "https://files.pythonhosted.org/packages/30/a2/8c6132ee6f5db0477ae7f9f18418bbf858d2c0b64919dc585d2365a54d37/centrex_tlf-0.4.1-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:49f596e72cdf9182187e0f4dfa50d7f12a67402a5cc39c478ec50c1a143c4a34", size = 1159802, upload-time = "2026-11-21T20:33:49.177Z" },
-    { url = "https://files.pythonhosted.org/packages/1e/71/05c8b7b6cdc4938cde57257d37a81952a9fa1409b3e2cbca90b021f4a5e0/centrex_tlf-0.4.1-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:f63222f2fac32b120ac7f101b80c905809dfa7e6bd883262f7bcb22c137222f6", size = 1161728, upload-time = "2026-11-21T20:33:50.358Z" },
-    { url = "https://files.pythonhosted.org/packages/9c/f4/6e2b30db9825ecd29bb3c630b95a75926860c887c987ccefc4f274159f79/centrex_tlf-0.4.1-cp313-cp313-win_amd64.whl", hash = "sha256:f22679ecee676d0bf41e57966dbc3a58ce5f930535ad31eb6d4e8fd592700af7", size = 1560961, upload-time = "2026-11-21T20:33:51.459Z" },
-    { url = "https://files.pythonhosted.org/packages/e0/25/4e217efb4e669f2f077fe09e1ed4c48d7d23ca3491e244e82907911a6abe/centrex_tlf-0.4.1-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:1dcde276cd9e20d7ce088296331b402f55dc7ce29c8c0023d34d7197b6031781", size = 1161165, upload-time = "2026-11-21T20:33:52.656Z" },
+    { url = "https://files.pythonhosted.org/packages/41/a6/ea1f3c9bb6c981abae62566a11257e891295da6b1b1f1fb3814e1842bb10/centrex_tlf-0.4.3-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:75f4ac2ae602671cd0d18e41906dd80d3f2105d7817a2c3da76f948ab7fb7d70", size = 1202998, upload-time = "2026-12-30T10:22:32.901Z" },
+    { url = "https://files.pythonhosted.org/packages/1c/f2/a29abca582614be4415c94f924df3a762014b2254f0e67135f8ca9626e3a/centrex_tlf-0.4.3-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:d7a8cf74cb2ec0ea90b37c1a859b96b26c78d9f77697a1f163940381d474862c", size = 1333068, upload-time = "2026-12-30T10:22:33.961Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/f7/8e59d0426ccba9cc54f8effa6ef1a0c85bfe9a4076e59c5d86b8a6edc8d4/centrex_tlf-0.4.3-cp311-cp311-win_amd64.whl", hash = "sha256:a8e64f6fbf8f9f4a4dc9a89b2e0d6cbeacd6ac3c8314c521184e78ac92f0d843", size = 1250101, upload-time = "2026-12-30T10:22:34.964Z" },
+    { url = "https://files.pythonhosted.org/packages/36/d4/0e23a6a46b33c71e68df1b36616aa6808dfe45f8a6ab806ed98d4718705c/centrex_tlf-0.4.3-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:262a007630fe0d9acd5cb26fbe286ea57b8b3ea6704049a5e4aab2fb94d5a22d", size = 1201315, upload-time = "2026-12-30T10:22:36.13Z" },
+    { url = "https://files.pythonhosted.org/packages/9e/7c/e5eb014926bd6c964dea26ee25d4b72722fe37c7071b67571e88861f9ada/centrex_tlf-0.4.3-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:faf6e25ab306d154a46dca8aba6f384719e9ff894d8b3bf78bfd5866288f9e90", size = 1331072, upload-time = "2026-12-30T10:22:37.344Z" },
+    { url = "https://files.pythonhosted.org/packages/b7/b8/87a946975cee80b8010da53e7064e0bd701eeb89559953c0a2bc43268a98/centrex_tlf-0.4.3-cp312-cp312-win_amd64.whl", hash = "sha256:96a604b0dc249c8cc4738b6095a24b49a5797d2850c0256a80c8f38f7d24dfad", size = 1246937, upload-time = "2026-12-30T10:22:38.62Z" },
+    { url = "https://files.pythonhosted.org/packages/c6/46/93df043caa48b2c7f2e891ea876924cdc562d0811939393c4e90f02f03f7/centrex_tlf-0.4.3-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:c14e7001091e6287fe6504953fe846f3cbc2850c75095877e4eeca8f069e872c", size = 1203264, upload-time = "2026-12-30T10:22:39.704Z" },
+    { url = "https://files.pythonhosted.org/packages/df/36/74c472c26b1b016ccd401b41cea3e1bccee5692250da217f6e75e19ef4d1/centrex_tlf-0.4.3-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:3c7e0aad5831f02b34aef036a904be3b188d27e4900bf073b327c8dbe1618523", size = 1332646, upload-time = "2026-12-30T10:22:41.022Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/f4/24149c70ddbafdb7b756bdcccca79a18380835351af1e67b395f9b873ed4/centrex_tlf-0.4.3-cp313-cp313-win_amd64.whl", hash = "sha256:a7270867b925053f70bcb025bd6bd49b56e0fd850c472e2c1a59a14a9c020e7a", size = 1249329, upload-time = "2026-12-30T10:22:42.176Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/a3/f241b699cfdab9f16c00b2d1809ee06e92edce25222770af68471dde8375/centrex_tlf-0.4.3-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:fe13f20bf58dd4b9aa4fea8feb78389fa3999db7294f0268cac8399ac3b5b08b", size = 1204173, upload-time = "2026-12-30T10:22:43.33Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/74/e427c42684cae39e1680e3ce8faf77d11d9c09cd6961fea93edfcc92d95b/centrex_tlf-0.4.3-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:d5cb83b20b7829847a5ffd87e465af3c4e96d3458b1d1c899f1c0323dcd05232", size = 1332355, upload-time = "2026-12-30T10:22:45.239Z" },
+    { url = "https://files.pythonhosted.org/packages/29/0c/767a0a3d98778fcc078b6f78d96e484fe0d8f7ed35bcec54347a6f6f79ad/centrex_tlf-0.4.3-cp314-cp314-win_amd64.whl", hash = "sha256:6d634113f7f585ede0022e771892741129bf3abbc56143b68eff1cc3975f27be", size = 1249522, upload-time = "2026-12-30T10:22:46.432Z" },
 ]
 
 [[package]]

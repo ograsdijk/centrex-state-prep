@@ -57,13 +57,12 @@ This is a newer GPU-oriented package. It deliberately avoids the original nested
 
 ## Example And Data Layout
 
-- `examples/SPA`: Jupyter notebooks for state preparation by adiabatic passage, including experimental-verification and parameter-scan workflows.
+- `examples/SPA`: Jupyter notebooks for state preparation by adiabatic passage, including several background fields and the singlet vs triplet study.
 - `examples/SPB` and `examples/SPB_high_field`: Jupyter notebooks for state preparation by branching / adiabatic passage variants.
-- `examples/SPA/Experimental verification/results`: CSV outputs from parameter scans and paper-comparison workflows.
+- `examples/SPA/Experimental verification/results`: CSV output of the singlet vs triplet study.
 - `src/state_prep/electric_fields`: CSV and pickle electric-field profiles used by the example notebooks and simulations.
-- `examples/SPA/Experimental verification/kdes`: Pickled KDEs for beam-distribution inputs.
 
-The repository currently contains 29 notebooks, 29 CSV files, and many packaged electric-field pickle assets.
+The repository currently contains 6 notebooks, 4 CSV files, and many packaged electric-field pickle assets.
 
 ## Core Simulation Flow
 

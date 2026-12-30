@@ -5,6 +5,7 @@ from operator import index
 from typing import Any, Optional
 
 from ._torch import torch as get_torch
+from ._frame import coupled_states, manifold_labels, rotating_frame_basis
 from ._reorder import reorder_evecs_batched
 from .slow_hamiltonian import BatchedSlowHamiltonianTerms, slow_hamiltonian_batch
 
@@ -85,6 +86,7 @@ def simulate_batched_compact_microwaves(
     coeff_l_t: Any,
     coupling_scales: Any,
     D_mu_diag_batch: Any,
+    manifolds: Optional[Any] = None,
     monitor_state_vectors: Optional[Any] = None,
     return_final_probabilities: bool = True,
 ) -> BatchedSimulationOutput:
@@ -106,6 +108,10 @@ def simulate_batched_compact_microwaves(
     - coeff_u_t, coeff_l_t: (T-1,M,3)
     - coupling_scales: (B,M)
     - D_mu_diag_batch: (B,n)
+    - manifolds: optional (n,) rotational J of each basis state. Couplings that the
+      DC field creates outside a microwave field's own pair of manifolds are
+      dropped, because they rotate at the carrier. Inferred from the frame shifts
+      when omitted; pass zeros to keep every element (no manifold structure).
 
     Notes
     -----
@@ -173,6 +179,8 @@ def simulate_batched_compact_microwaves(
     if D_mu_diag_batch.shape != (batch, n):
         raise ValueError("D_mu_diag_batch must have shape (B,n)")
 
+    manifolds = manifold_labels(torch, manifolds, D_mu_diag_batch)
+
     # Initial slow Hamiltonian and reference eigenvectors (for adiabatic tracking)
     H0 = slow_hamiltonian_batch(terms, E_t[0], B_t[0])  # (B,n,n)
     D0, V0 = torch.linalg.eigh(H0)
@@ -204,7 +212,7 @@ def simulate_batched_compact_microwaves(
         D, V = torch.linalg.eigh(H_slow)
 
         # Track eigenvectors (for reporting/probabilities/monitor states)
-        _, evecs_tracked = reorder_evecs_batched(V, D, V_ref)
+        E_tracked, evecs_tracked = reorder_evecs_batched(V, D, V_ref)
         last_evecs = evecs_tracked
 
         # Build per-field microwave Hamiltonians on GPU (M,n,n)
@@ -227,10 +235,11 @@ def simulate_batched_compact_microwaves(
         )
 
         # Rotating-frame Hamiltonian in slow-eigenbasis
-        H_rot = torch.matmul(torch.conj(torch.swapaxes(V, -2, -1)), torch.matmul(H_mu, V))
+        V_mu, order = rotating_frame_basis(torch, V, E_tracked, manifolds)
+        H_rot = torch.matmul(V_mu.mH, torch.matmul(H_mu, V_mu))
         # Add diagonal shifts: slow energies + detuning shifts (CPU batched semantics)
         H_rot[:, diag_idx, diag_idx] += D
-        H_rot[:, diag_idx, diag_idx] += D_mu_diag_batch
+        H_rot[:, diag_idx, diag_idx] += torch.gather(D_mu_diag_batch, -1, order)
 
         D_rot, V_rot = torch.linalg.eigh(H_rot)
         A = torch.matmul(V, V_rot)
@@ -270,6 +279,7 @@ def simulate_batched_scalar_microwaves(
     amp_t: Any,
     coupling_scales: Any,
     D_mu_diag_batch: Any,
+    manifolds: Optional[Any] = None,
     E0: Optional[Any] = None,
     B0: Optional[Any] = None,
     monitor_state_vectors: Optional[Any] = None,
@@ -295,6 +305,10 @@ def simulate_batched_scalar_microwaves(
     - amp_t: (T-1,M) or (T-1,B,M)
     - coupling_scales: (B,M)
     - D_mu_diag_batch: (B,n)
+    - manifolds: optional (n,) rotational J of each basis state. Couplings that the
+      DC field creates outside a microwave field's own pair of manifolds are
+      dropped, because they rotate at the carrier. Inferred from the frame shifts
+      when omitted; pass zeros to keep every element (no manifold structure).
     - dt: scalar, (T-1,), or per-point (T-1,B)
     - E0, B0: optional true initial fields, shape (3,) or (B,3). When omitted,
       the first entries of E_t/B_t are also used for initialization.
@@ -356,6 +370,8 @@ def simulate_batched_scalar_microwaves(
     if D_mu_diag_batch.shape != (batch, n):
         raise ValueError("D_mu_diag_batch must have shape (B,n)")
 
+    manifolds = manifold_labels(torch, manifolds, D_mu_diag_batch)
+
     # Initial slow Hamiltonian and reference eigenvectors (for adiabatic tracking)
     E_initial = _initial_field_batch(torch, E0, E_t[0], batch)
     B_initial = _initial_field_batch(torch, B0, B_t[0], batch)
@@ -391,7 +407,7 @@ def simulate_batched_scalar_microwaves(
         H_slow = slow_hamiltonian_batch(terms, E_t[i], B_t[i])  # (B,n,n)
         D, V = torch.linalg.eigh(H_slow)
 
-        _, evecs_tracked = reorder_evecs_batched(V, D, V_ref)
+        E_tracked, evecs_tracked = reorder_evecs_batched(V, D, V_ref)
         last_evecs = evecs_tracked
 
         # weights: (B,M) complex
@@ -402,9 +418,10 @@ def simulate_batched_scalar_microwaves(
         # Combine across fields per batch: (B,M) x (M,n,n) -> (B,n,n)
         H_mu = torch.tensordot(weights, H_mu_base_fields, dims=([1], [0]))
 
-        H_rot = torch.matmul(torch.conj(torch.swapaxes(V, -2, -1)), torch.matmul(H_mu, V))
+        V_mu, order = rotating_frame_basis(torch, V, E_tracked, manifolds)
+        H_rot = torch.matmul(V_mu.mH, torch.matmul(H_mu, V_mu))
         H_rot[:, diag_idx, diag_idx] += D
-        H_rot[:, diag_idx, diag_idx] += D_mu_diag_batch
+        H_rot[:, diag_idx, diag_idx] += torch.gather(D_mu_diag_batch, -1, order)
 
         D_rot, V_rot = torch.linalg.eigh(H_rot)
         A = torch.matmul(V, V_rot)
@@ -450,6 +467,7 @@ def simulate_batched_scalar_microwaves_shared_slow(
     amp_t: Any,
     coupling_scales: Any,
     D_mu_diag_batch: Any,
+    manifolds: Optional[Any] = None,
     E0: Optional[Any] = None,
     B0: Optional[Any] = None,
     monitor_state_vectors: Optional[Any] = None,
@@ -459,6 +477,7 @@ def simulate_batched_scalar_microwaves_shared_slow(
     profile_step_stride: int = 25,
     block_eigh: bool | str = "auto",
     slow_eigh_chunk_size: Optional[int] = None,
+    rotating_eigh_chunk_size: Optional[int] = None,
     forward_velocities: Optional[Any] = None,
     reference_forward_velocity: Optional[float] = None,
 ) -> BatchedSimulationOutput:
@@ -475,6 +494,10 @@ def simulate_batched_scalar_microwaves_shared_slow(
     - amp_t: (T-1,M) or (T-1,B,M)
     - coupling_scales: (B,M)
     - D_mu_diag_batch: (B,n)
+    - manifolds: optional (n,) rotational J of each basis state. Couplings that the
+      DC field creates outside a microwave field's own pair of manifolds are
+      dropped, because they rotate at the carrier. Inferred from the frame shifts
+      when omitted; pass zeros to keep every element (no manifold structure).
     - monitor_state_vectors: (K,n) optional (shared)
     - dt: scalar, (T-1,), or per-point (T-1,B)
     - E0, B0: optional true initial fields, each shape (3,)
@@ -493,12 +516,17 @@ def simulate_batched_scalar_microwaves_shared_slow(
       together across time. None uses 128 on CUDA and 1 on CPU tensors; 1
       selects the original per-step solve. Tracking and propagation remain
       sequential. Only the current tile is retained, with no cross-call cache.
+    - rotating_eigh_chunk_size: number of timesteps whose dense microwave
+      eigensystems are solved together. None uses up to 8 on CUDA, fewer when
+      more than 256 distinct points would need over 2,048 matrices at once, and
+      1 on CPU tensors. States are still propagated
+      one step at a time, so this does not change the method.
     - forward_velocities: optional positive scalar or (B,) forward speeds in
       m/s. E_t/B_t and amp_t must sample one common spatial path. dt describes
       the reference_forward_velocity and is scaled by reference speed / speed.
       The caller must preserve the spatial path, including transverse slope.
       Identical coupling, shift and complete envelope rows share a microwave
-      eigensolve; different per-point envelopes retain separate solves. This
+      eigensolve and, for equal-sized groups, one state update; different per-point envelopes retain separate solves. This
       scalar-envelope API does not model same-manifold carrier beat phases.
     """
 
@@ -528,6 +556,16 @@ def simulate_batched_scalar_microwaves_shared_slow(
             raise ValueError("slow_eigh_chunk_size must be None or a positive integer") from None
         if slow_eigh_chunk_size < 1:
             raise ValueError("slow_eigh_chunk_size must be None or a positive integer")
+
+    if rotating_eigh_chunk_size is not None:
+        try:
+            if isinstance(rotating_eigh_chunk_size, bool):
+                raise TypeError
+            rotating_eigh_chunk_size = index(rotating_eigh_chunk_size)
+        except TypeError:
+            raise ValueError("rotating_eigh_chunk_size must be None or a positive integer") from None
+        if rotating_eigh_chunk_size < 1:
+            raise ValueError("rotating_eigh_chunk_size must be None or a positive integer")
 
     n = terms.n
     if psi.shape[-1] != n:
@@ -572,7 +610,11 @@ def simulate_batched_scalar_microwaves_shared_slow(
     if D_mu_diag_batch.shape != (batch, n):
         raise ValueError("D_mu_diag_batch must have shape (B,n)")
 
+    manifolds = manifold_labels(torch, manifolds, D_mu_diag_batch)
+
     solve_indices = solve_inverse = None
+    group_order = restore_order = None
+    group_count = batch
     if forward_velocities is not None:
         # Group exact inputs once, including the entire per-point envelope.
         # Never infer equivalence just from detuning/power when envelopes differ.
@@ -584,6 +626,10 @@ def simulate_batched_scalar_microwaves_shared_slow(
         unique, inverse = torch.unique(torch.cat(features, dim=1), dim=0, return_inverse=True)
         group_count = int(unique.shape[0])
         if group_count < batch:
+            counts = torch.bincount(inverse)
+            if bool((counts == counts[0]).all()):
+                group_order = torch.argsort(inverse, stable=True)
+                restore_order = torch.argsort(group_order)
             solve_indices = torch.full((group_count,), batch, dtype=torch.int64, device=psi.device)
             solve_indices.scatter_reduce_(0, inverse, torch.arange(batch, device=psi.device), reduce="amin")
             solve_inverse = inverse
@@ -595,7 +641,7 @@ def simulate_batched_scalar_microwaves_shared_slow(
     if E_initial.shape != (3,) or B_initial.shape != (3,):
         raise ValueError("E0 and B0 must each have shape (3,) for shared-slow evolution")
     H0 = slow_hamiltonian_batch(terms, E_initial, B_initial)  # (n,n)
-    from ._blocks import shared_slow_blocks, eigh_in_blocks, rotating_frame_blocks
+    from ._blocks import shared_slow_blocks, eigh_in_blocks
 
     if block_eigh not in (True, False, "auto"):
         raise ValueError("block_eigh must be True, False or 'auto'")
@@ -603,6 +649,27 @@ def simulate_batched_scalar_microwaves_shared_slow(
     blocks = shared_slow_blocks(
         terms, E_t, B_t, E_initial, B_initial, H_mu_base_fields
     ) if use_blocks else None
+    # Sort slow eigenvectors by exact block, with those that no microwave field
+    # couples last. The layout is then the same at every timestep and scan point,
+    # and only the first `n_coupled` columns need per-point eigensolves.
+    coupled = coupled_states(torch, manifolds, H_mu_base_fields)
+    n_coupled = int(coupled.sum())
+    n_blocks = 1 if blocks is None else len(blocks)
+    block_of_state = torch.zeros(n, dtype=torch.int64, device=psi.device)
+    for block_id, members in enumerate(blocks or []):
+        block_of_state[members] = block_id
+    column_keys = torch.where(coupled, block_of_state, n_blocks).sort().values
+    layout_changed = torch.zeros((), dtype=torch.bool, device=psi.device)
+    rotating_blocks = None
+    if blocks is not None:
+        widths = torch.bincount(column_keys[:n_coupled], minlength=n_blocks).tolist()
+        rotating_blocks = [
+            part for part in torch.arange(n_coupled, device=psi.device).split(widths) if len(part)
+        ]
+    if rotating_eigh_chunk_size is None:
+        rotating_eigh_chunk_size = (
+            min(8, max(1, 2048 // group_count)) if psi.device.type == "cuda" else 1
+        )
     if blocks is None:
         _, V0 = torch.linalg.eigh(H0)
     else:
@@ -619,139 +686,182 @@ def simulate_batched_scalar_microwaves_shared_slow(
         overlap = torch.abs(torch.matmul(torch.conj(V_ref_ini.T), mv.T))  # (n,K)
         monitor_idx = torch.argmax(overlap, dim=0).to(torch.int64)  # (K,)
 
-    diag_idx = torch.arange(n, device=psi.device)
+    diag_idx = torch.arange(n_coupled, device=psi.device)
     if profile_step_stride < 1:
         raise ValueError("profile_step_stride must be >= 1")
     if profile_timings is not None and psi.device.type != "cuda":
         raise ValueError("profile_timings requires CUDA tensors")
-    profile_events: dict[str, list[tuple[Any, Any]]] = {}
-    slow_profile_events: list[tuple[Any, Any, int]] = []
+    profile_events: list[tuple[str, Any, Any, int]] = []
 
     psi_history, history_indices, history_cursor = _new_history(
         torch, psi, T, store_every
     )
 
+    def begin(active: bool) -> Any:
+        if not active:
+            return None
+        event = torch.cuda.Event(enable_timing=True)
+        event.record()
+        return event
+
+    def finish(name: str, start: Any, width: int = 1) -> None:
+        if start is not None:
+            end = torch.cuda.Event(enable_timing=True)
+            end.record()
+            profile_events.append((name, start, end, width))
+
+    profiling = profile_timings is not None
+    shifts = D_mu_diag_batch if solve_indices is None else D_mu_diag_batch[solve_indices]
+    scales = coupling_scales if solve_indices is None else coupling_scales[solve_indices]
     last_evecs = V_ref
-    slow_values = slow_vectors = slow_sector_labels = None
-    for i in range(T - 1):
-        profile_this_step = profile_timings is not None and i % profile_step_stride == 0
-        offset = i % slow_eigh_chunk_size
-        if offset == 0:
-            # Drop the previous tile and its last views before allocating the
-            # next one. The initial/last tracked bases own separate storage.
-            slow_values = slow_vectors = slow_sector_labels = None
-            if i:
-                del D, V
-                if blocks is not None:
-                    del slow_labels
-            end = min(i + slow_eigh_chunk_size, T - 1)
-            profile_slow = profile_timings is not None and (slow_eigh_chunk_size > 1 or profile_this_step)
-            if profile_slow:
-                slow_start, slow_end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-                slow_start.record()
+    for slow_start in range(0, T - 1, slow_eigh_chunk_size):
+        slow_end = min(slow_start + slow_eigh_chunk_size, T - 1)
+        sampled = profiling and (
+            slow_eigh_chunk_size > 1 or slow_start % profile_step_stride == 0
+        )
+        stamp = begin(sampled)
+        slow_labels = None
+        if slow_eigh_chunk_size == 1:
             # A size-one chunk keeps the original unbatched solver route.
-            fields = (E_t[i], B_t[i]) if slow_eigh_chunk_size == 1 else (E_t[i:end], B_t[i:end])
-            H_slow = slow_hamiltonian_batch(terms, *fields)
-            if blocks is None:
-                slow_values, slow_vectors = torch.linalg.eigh(H_slow)
-            else:
-                slow_values, slow_vectors, slow_sector_labels = eigh_in_blocks(H_slow, blocks)
-            del H_slow
-            if slow_eigh_chunk_size == 1:
-                slow_values, slow_vectors = slow_values[None], slow_vectors[None]
-                if slow_sector_labels is not None:
-                    slow_sector_labels = slow_sector_labels[None]
-            if profile_slow:
-                slow_end.record()
-                slow_profile_events.append((slow_start, slow_end, end - i))
-        D, V = slow_values[offset], slow_vectors[offset]
-        if blocks is not None:
-            slow_labels = slow_sector_labels[offset]
-
-        # Track eigenvectors for output/monitor semantics
-        if profile_this_step:
-            track_start, track_end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-            track_start.record()
-        _, evecs_tracked_b = reorder_evecs_batched(V[None, :, :], D[None, :], V_ref[None, :, :])
-        evecs_tracked = evecs_tracked_b[0]
-        last_evecs = evecs_tracked
-        if profile_this_step:
-            track_end.record()
-            profile_events.setdefault("track_slow_eigenvectors", []).append((track_start, track_end))
-
-        # weights: (B,M) complex
-        amp_i = amp_t[i][None, :] if amp_t.ndim == 2 else amp_t[i]
-        weights = coupling_scales * amp_i
-        weights = _as_torch_complex(weights, dtype=terms.Hff.dtype, device=terms.Hff.device)
-        if solve_indices is not None:
-            weights = weights[solve_indices]
-
-        # V is shared across scan points. Rotate each microwave field once,
-        # then combine the rotated fields per point. Rotating a combined
-        # (B,n,n) Hamiltonian would repeat two dense n x n multiplies B times.
-        if profile_this_step:
-            assemble_start, assemble_end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-            assemble_start.record()
-        H_mu_rot_fields = torch.matmul(
-            torch.conj(V.T), torch.matmul(H_mu_base_fields, V)
-        )  # (M,n,n)
-        H_rot = torch.tensordot(weights, H_mu_rot_fields, dims=([1], [0]))  # (B,n,n)
-        H_rot[:, diag_idx, diag_idx] += D
-        H_rot[:, diag_idx, diag_idx] += (
-            D_mu_diag_batch if solve_indices is None else D_mu_diag_batch[solve_indices]
-        )
-        if profile_this_step:
-            assemble_end.record()
-            profile_events.setdefault("microwave_rotate_and_assemble", []).append((assemble_start, assemble_end))
-
-        if profile_this_step:
-            rot_start, rot_end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-            rot_start.record()
-        if blocks is None:
-            D_rot, V_rot = torch.linalg.eigh(H_rot)
+            H_slow = slow_hamiltonian_batch(terms, E_t[slow_start], B_t[slow_start])
         else:
-            D_rot, V_rot, _ = eigh_in_blocks(
-                H_rot, rotating_frame_blocks(slow_labels, blocks)
+            H_slow = slow_hamiltonian_batch(
+                terms, E_t[slow_start:slow_end], B_t[slow_start:slow_end]
             )
-        if solve_inverse is not None:
-            D_rot, V_rot = D_rot[solve_inverse], V_rot[solve_inverse]
-        if profile_this_step:
-            rot_end.record()
-            profile_events.setdefault("batched_rotating_eigh", []).append((rot_start, rot_end))
+        if blocks is None:
+            slow_values, slow_vectors = torch.linalg.eigh(H_slow)
+        else:
+            slow_values, slow_vectors, slow_labels = eigh_in_blocks(H_slow, blocks)
+        del H_slow
+        if slow_eigh_chunk_size == 1:
+            slow_values, slow_vectors = slow_values[None], slow_vectors[None]
+            if slow_labels is not None:
+                slow_labels = slow_labels[None]
+        finish("slow_eigh", stamp, slow_end - slow_start)
 
-        # Factor A = V @ V_rot in the state update. This avoids constructing
-        # one dense A matrix per scan point and matches the CPU shared-basis
-        # update: transform the states into the shared slow basis, propagate
-        # with V_rot, then transform back once for all scan points.
-        if profile_this_step:
-            update_start, update_end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
-            update_start.record()
-        psi_slow = torch.matmul(psi, torch.conj(V))
-        phases_rot = torch.exp(-1j * D_rot * _dt_for_step(dt_arr, i))
-        tmp = torch.matmul(psi_slow, torch.conj(V_rot))
-        tmp *= phases_rot[:, None, :]
-        psi_slow = torch.matmul(tmp, torch.swapaxes(V_rot, -2, -1))
-        psi = torch.matmul(psi_slow, V.T)
-        if profile_this_step:
-            update_end.record()
-            profile_events.setdefault("state_update", []).append((update_start, update_end))
+        # Track eigenvectors for output/monitor semantics and to assign each
+        # eigenvector to its manifold. Independent of the propagated states.
+        tracked_energies = torch.empty_like(slow_values)
+        for offset in range(slow_end - slow_start):
+            stamp = begin(profiling and (slow_start + offset) % profile_step_stride == 0)
+            energies, tracked = reorder_evecs_batched(
+                slow_vectors[offset][None], slow_values[offset][None], V_ref[None]
+            )
+            tracked_energies[offset] = energies[0]
+            V_ref = tracked[0]
+            finish("track_slow_eigenvectors", stamp)
+        last_evecs = V_ref
 
-        history_cursor = _store_history(
-            psi_history, history_indices, history_cursor, i + 1, psi
+        for tile_start in range(slow_start, slow_end, rotating_eigh_chunk_size):
+            tile_end = min(tile_start + rotating_eigh_chunk_size, slow_end)
+            width = tile_end - tile_start
+            local = slice(tile_start - slow_start, tile_end - slow_start)
+            sampled = profiling and (width > 1 or tile_start % profile_step_stride == 0)
+
+            # V is shared across scan points. Rotate each microwave field once,
+            # then combine the rotated fields per point. Rotating a combined
+            # (B,n,n) Hamiltonian would repeat two dense n x n multiplies B times.
+            stamp = begin(sampled)
+            V_mu, order = rotating_frame_basis(
+                torch, slow_vectors[local], tracked_energies[local], manifolds
+            )
+            keys = coupled[order]
+            if slow_labels is None:
+                keys = torch.where(keys, 0, n_blocks)
+            else:
+                keys = torch.where(keys, slow_labels[local], n_blocks)
+            keys, columns = torch.sort(keys, dim=-1, stable=True)
+            layout_changed |= (keys != column_keys).any()
+            gather = columns[:, None, :].expand(-1, n, -1)
+            V_mu = torch.gather(V_mu, -1, gather)[..., :n_coupled]
+            V_sorted = torch.gather(slow_vectors[local], -1, gather)
+            # k = n_coupled below
+            rotated = V_mu.mH[:, None] @ (H_mu_base_fields[None] @ V_mu[:, None])  # (W,M,k,k)
+            if amp_t.ndim == 2:
+                envelope = amp_t[tile_start:tile_end, None]
+            else:
+                envelope = amp_t[tile_start:tile_end]
+                if solve_indices is not None:
+                    envelope = envelope[:, solve_indices]
+            weights = _as_torch_complex(
+                scales[None] * envelope, dtype=terms.Hff.dtype, device=terms.Hff.device
+            )  # (W,G,M)
+            H_rot = (weights @ rotated.flatten(2)).reshape(-1, n_coupled, n_coupled)
+            diagonal = (
+                torch.gather(slow_values[local], -1, columns)[:, None]
+                + shifts[:, torch.gather(order, -1, columns)].transpose(0, 1)
+            )  # (W,G,n)
+            H_rot[:, diag_idx, diag_idx] += diagonal[..., :n_coupled].reshape(-1, n_coupled)
+            finish("microwave_rotate_and_assemble", stamp, width)
+
+            stamp = begin(sampled)
+            if blocks is None:
+                rot_values, rot_vectors = torch.linalg.eigh(H_rot)
+            else:
+                rot_values, rot_vectors, _ = eigh_in_blocks(H_rot, rotating_blocks)
+            # Uncoupled columns keep their own energies.
+            rot_values = torch.cat(
+                (rot_values.reshape(width, -1, n_coupled), diagonal[..., n_coupled:].real), dim=-1
+            )
+            rot_vectors = rot_vectors.reshape(width, -1, n_coupled, n_coupled)
+            del H_rot, rotated, weights, envelope, V_mu, diagonal, gather, keys, columns
+            finish("batched_rotating_eigh", stamp, width)
+
+            for offset in range(width):
+                step = tile_start + offset
+                stamp = begin(profiling and step % profile_step_stride == 0)
+                V = V_sorted[offset]
+                D_rot, V_rot = rot_values[offset], rot_vectors[offset]
+                step_dt = _dt_for_step(dt_arr, step)
+                # Factor A = V @ V_rot in the state update. This avoids constructing
+                # one dense A matrix per scan point and matches the CPU shared-basis
+                # update: transform the states into the shared slow basis, propagate
+                # with V_rot, then transform back once for all scan points.
+                psi_slow = psi @ V.conj()
+                if group_order is not None:
+                    # Equal-sized groups share V_rot, so their states are packed
+                    # into one multiplication and only the phases stay per point.
+                    if step_dt.ndim == 0:
+                        step_dt = step_dt.expand(batch, 1)
+                    tmp = psi_slow[group_order].reshape(group_count, -1, n)
+                    tmp[..., :n_coupled] = tmp[..., :n_coupled] @ V_rot.conj()
+                    phases = torch.exp(
+                        -1j * D_rot[:, None, None]
+                        * step_dt[group_order].reshape(group_count, -1, 1, 1)
+                    ).to(psi.dtype)
+                    tmp = tmp.reshape(group_count, -1, psi.shape[1], n) * phases
+                    tmp = tmp.reshape(group_count, -1, n)
+                    tmp[..., :n_coupled] = tmp[..., :n_coupled] @ V_rot.mT
+                    psi_slow = tmp.reshape(psi.shape)[restore_order]
+                else:
+                    if solve_inverse is not None:
+                        D_rot, V_rot = D_rot[solve_inverse], V_rot[solve_inverse]
+                    tmp = psi_slow[..., :n_coupled] @ V_rot.conj()
+                    phases = torch.exp(-1j * D_rot * step_dt)[:, None, :].to(psi.dtype)
+                    psi_slow[..., :n_coupled] = (tmp * phases[..., :n_coupled]) @ V_rot.mT
+                    psi_slow[..., n_coupled:] *= phases[..., n_coupled:]
+                psi = psi_slow @ V.T
+                history_cursor = _store_history(
+                    psi_history, history_indices, history_cursor, step + 1, psi
+                )
+                finish("state_update", stamp)
+            # Release this tile's views before allocating the next one.
+            del rot_values, rot_vectors, D_rot, V_rot, tmp, psi_slow, V, V_sorted
+        del slow_values, slow_vectors, slow_labels, tracked_energies
+
+    if blocks is not None and bool(layout_changed):
+        raise RuntimeError(
+            "Eigenvector tracking moved a level between exact blocks; use block_eigh=False"
         )
-
-        V_ref = evecs_tracked
-
     if profile_timings is not None:
         torch.cuda.synchronize(terms.Hff.device)
         profile_timings.clear()
-        for name, pairs in profile_events.items():
-            profile_timings[name] = [start.elapsed_time(end) / 1000.0 for start, end in pairs]
-        # Amortize every profiled tile over its covered steps, weighting a
-        # partial final tile correctly. Existing mean-per-step consumers work.
-        profile_timings["slow_eigh"] = []
-        for start, end, width in slow_profile_events:
-            profile_timings["slow_eigh"].extend([start.elapsed_time(end) / (1000.0 * width)] * width)
+        # Amortize every tile over its covered steps, weighting a partial final
+        # tile correctly. Existing mean-per-step consumers work.
+        for name, start, end, width in profile_events:
+            profile_timings.setdefault(name, []).extend(
+                [start.elapsed_time(end) / (1000.0 * width)] * width
+            )
 
     probabilities_final = None
     if return_final_probabilities:
@@ -801,6 +911,7 @@ def simulate_batched(
     dt: float | Any,
     H_mu_t: Optional[Any] = None,
     D_mu: Optional[Any] = None,
+    manifolds: Optional[Any] = None,
     E0: Optional[Any] = None,
     B0: Optional[Any] = None,
     monitor_state_vectors: Optional[Any] = None,
@@ -833,6 +944,11 @@ def simulate_batched(
     D_mu:
         Optional detuning/rotating-frame diagonal shift.
         Shape can be (n, n) or (B, n, n). Only used if H_mu_t is provided.
+    manifolds:
+        Optional rotational J of each basis state, shape (n,). Couplings that the
+        DC field creates outside a microwave field's own pair of manifolds are
+        dropped, because they rotate at the carrier. Inferred from the diagonal
+        of D_mu when omitted; pass zeros to keep every element.
     monitor_state_vectors:
         Optional monitor vectors in the QN basis. Shape (M, n) or (B, M, n).
         Populations are returned in the *adiabatically tracked eigenbasis* (same
@@ -887,6 +1003,7 @@ def simulate_batched(
             raise ValueError("D_mu must have shape (n,n) or (B,n,n)")
         D_mu = D_mu_arr
         H_mu_t = H_mu_t_arr
+        manifolds = manifold_labels(torch, manifolds, torch.diagonal(D_mu, dim1=-2, dim2=-1))
 
     # Initial slow Hamiltonian and reference eigenvectors (for adiabatic tracking)
     E_initial = _initial_field_batch(torch, E0, E_t[0], batch)
@@ -921,7 +1038,7 @@ def simulate_batched(
         D, V = torch.linalg.eigh(H_slow)
 
         # Track eigenvectors (for reporting/probabilities/monitor states)
-        _, evecs_tracked = reorder_evecs_batched(V, D, V_ref)
+        E_tracked, evecs_tracked = reorder_evecs_batched(V, D, V_ref)
         last_evecs = evecs_tracked
 
         if H_mu_t is None:
@@ -931,9 +1048,10 @@ def simulate_batched(
             psi = torch.matmul(tmp, torch.swapaxes(V, -2, -1))
         else:
             H_mu = H_mu_t[i]
-            H_rot = torch.matmul(torch.conj(torch.swapaxes(V, -2, -1)), torch.matmul(H_mu, V))
-            H_rot = H_rot + D_mu
-            H_rot = H_rot.clone()
+            V_mu, order = rotating_frame_basis(torch, V, E_tracked, manifolds)
+            points = torch.arange(batch, device=psi.device)[:, None, None]
+            H_rot = torch.matmul(V_mu.mH, torch.matmul(H_mu, V_mu))
+            H_rot = H_rot + D_mu[points, order[:, :, None], order[:, None, :]]
             diag_idx = torch.arange(n, device=psi.device)
             H_rot[:, diag_idx, diag_idx] += D
 

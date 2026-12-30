@@ -17,9 +17,14 @@ def test_cpu_prototypes_preserve_ragged_groups_and_output_order(spa2_setup, bloc
                 forward_velocities=[150., 180., 210., 240., 170.],
                 N_steps=24, progress=False, block_eigh=blocks,
                 monitor_states=spa2_setup['monitor_states'])
-    reference = sim.run_microwave_scan(**opts)
+    slow = '_time_evolve_mu_batched_shared_slow'
+    if partitioned:  # Workers import the production solver.
+        reference = sim.run_microwave_scan(**opts)
+    else:  # The pinned revision still keeps same-J microwave terms.
+        with patched(Simulator, slow, getattr(cpu_variant(), slow)):
+            reference = sim.run_microwave_scan(**opts)
     variant = cpu_variant(grouped=not partitioned, partitioned=partitioned)
-    name = '_run_microwave_scan_parallel_loky' if partitioned else '_time_evolve_mu_batched_shared_slow'
+    name = '_run_microwave_scan_parallel_loky' if partitioned else slow
     with patched(Simulator, name, getattr(variant, name)):
         actual = sim.run_microwave_scan(**opts, workers=2 if partitioned else 1)
     for field in ('psis_final', 'probabilities_final', 'monitor_probabilities_final', 'times_per_point'):
@@ -33,9 +38,9 @@ def test_gpu_prototypes_preserve_histories_monitors_and_tile_boundaries(device, 
     if device == 'cuda' and not torch.cuda.is_available():
         pytest.skip('CUDA unavailable')
     from test_gpu_slow_tiles import options, assert_outputs
-    from state_prep_gpu.simulator import simulate_batched_scalar_microwaves_shared_slow
     opts = options(device, dense=True)
     opts['block_eigh'] = False
+    del opts['manifolds']  # The pinned revision keeps every microwave element.
     for key in ('coupling_scales', 'D_mu_diag_batch'):
         opts[key] = opts[key][:2].repeat(2, 1)
     opts['amp_t'] = opts['amp_t'][:, :2].repeat(1, 2, 1)
@@ -43,7 +48,7 @@ def test_gpu_prototypes_preserve_histories_monitors_and_tile_boundaries(device, 
     opts.update(dt=torch.linspace(0.001, 0.003, 136, device=device, dtype=torch.float64),
                 forward_velocities=[150., 180., 210., 240.], reference_forward_velocity=184.,
                 slow_eigh_chunk_size=128)
-    reference = simulate_batched_scalar_microwaves_shared_slow(**opts)
+    reference = gpu_variant()(**opts)
     function = gpu_variant(grouped=variant in ('grouped', 'combined8'),
                            full_chunk=4 if variant == 'full4' else (8 if variant in ('full8', 'combined8') else 0))
     actual = function(**opts)

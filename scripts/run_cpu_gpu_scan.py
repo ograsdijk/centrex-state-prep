@@ -34,6 +34,7 @@ def _save(path, **arrays):
 
 def _worker(backend, indices, config, fingerprint, output, setup_path):
     from bench_gpu_spa2 import make_torch_runner, run_cpu
+    from multitone_setup import uses_multitone
     from state_prep import Simulator
 
     output = Path(output)
@@ -89,7 +90,9 @@ def _worker(backend, indices, config, fingerprint, output, setup_path):
                     raise ValueError("GPU scalar envelope does not reproduce this microwave field")
         run, sync = make_torch_runner(setup, n_steps=config["steps"], detunings=det,
                                      intensity_prefactors=power, forward_velocities=velocities,
-                                     rotating_eigh_chunk_size=config['gpu_time_chunk'],
+                                     # Multitone only; the single-tone route picks a size that fits the batch.
+                                     rotating_eigh_chunk_size=(config['gpu_time_chunk']
+                                         if uses_multitone(setup['microwave_fields']) else None),
                                      max_eigh_matrices=config['gpu_max_eigh_matrices'])
         sync()
         preparation = time.perf_counter() - started

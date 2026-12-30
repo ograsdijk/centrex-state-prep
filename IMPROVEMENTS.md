@@ -2758,8 +2758,8 @@ Implemented 2026-08-15: `batch_size`, `get_state_probability`,
 (`src/state_prep/simulator.py:325`) provides none: no
 `get_monitor_probability(state)`, no plotting, no `save_to_pickle`.
 
-This is visible in the repository as `29` hand-rolled CSV files under
-`examples/SPA/Experimental verification/results`.
+This was visible in the repository as `29` hand-rolled CSV files under
+`examples/SPA/Experimental verification/results` (most removed on 2026-12-30).
 
 Recommendation:
 

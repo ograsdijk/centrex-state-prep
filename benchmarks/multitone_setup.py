@@ -67,7 +67,7 @@ def prepare_multitone_inputs(setup, detunings, powers, *, steps,
         psi0=tensor(np.repeat(sim.psis[None],batch,axis=0)), dt=grid[1]-grid[0],
         H_mu_upper_fields=tensor(upper), amp_t=tensor(amplitude),
         coupling_scales=tensor(np.sqrt(powers)[:,owner],torch.float64), D_mu_diag_batch=tensor(shifts),
-        sample_times=tensor(mids,torch.float64),
+        sample_times=tensor(mids,torch.float64), manifolds=[int(q.J) for q in qn],
         beat_angular_frequencies=tensor(frequencies[:,owner],torch.float64))
     monitors = setup.get('monitor_states')
     if monitors:

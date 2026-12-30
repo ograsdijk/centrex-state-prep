@@ -49,12 +49,14 @@ subspaces can have different valid permutations across backends.
 The shared-slow scan accepts `block_eigh="auto"` (default), `True`, or `False`.
 Automatic mode attempts exact blocks for batches of at least 250 points and uses
 dense solves below that size. This conservative threshold reflects the measured
-64-state SPA2 workload; it is not an autotuner for other dimensions/devices.
+64-state SPA2 workload before undriven J manifolds were left out of the solves.
+Since then exact blocks have been as fast or faster from 12 points in aligned
+fields, so prefer `True` there.
 `True` forces block detection; `False` forces dense solves. Detection unions all
 potentially active slow-Hamiltonian terms over the supplied field arrays,
 initial fields, and microwave matrices. Tiny nonzero couplings are retained;
-connected support falls back to dense solves. Sorted slow-basis sector indices
-are recomputed on-device at every step, rather than cached across crossings.
+connected support falls back to dense solves. Slow eigenvectors are sorted by
+sector on-device at every step, so the block layout stays fixed across crossings.
 
 The shared-slow scan also batches independent slow eigensolves across time in
 bounded tiles. `slow_eigh_chunk_size=None` (default) uses 128 timesteps on CUDA
@@ -121,7 +123,8 @@ call, splitting scan points when necessary and capping slow/time tiles too.
 Stored full eigensystems scale as time-tile size × batch × n²; the whole
 trajectory is never cached. These are dense solves, valid for transverse
 fields and mixed polarization, without an aligned-field assumption.
-Set `rotating_eigh_chunk_size=1` to use per-step full solves.
+Set `rotating_eigh_chunk_size=1` to solve one step at a time. Manifolds that no
+field couples are left out of these solves.
 
 State propagation, label tracking and history remain sequential. True initial
 fields (`E0`, `B0`), monitor mapping and final-only storage follow the other
@@ -169,3 +172,12 @@ metadata.
 
 Run GPU examples with a CUDA-enabled PyTorch build. The SPA2 benchmark compares
 the PyTorch implementation against the CPU scan path.
+
+### J manifolds and per-point solves
+
+Pass `manifolds=[int(q.J) for q in QN]`. The solvers use it to drop couplings the DC
+field creates outside a microwave field's own pair of J manifolds, which rotate at the
+carrier. Without it, manifolds are inferred from the frame shifts. Pass zeros for toy
+systems without rotational manifolds. Levels that no field couples stay out of the
+per-point eigensolves. `simulate_batched_scalar_microwaves_shared_slow` solves up to
+eight timesteps together (`rotating_eigh_chunk_size`), also with exact blocks.
