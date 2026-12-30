@@ -73,7 +73,7 @@ from .intensity_profiles import (
     MeasuredBeam,
 )
 from .magnetic_fields import MagneticField
-from .microwaves import MicrowaveField, Polarization
+from .microwaves import SPB_AXES, BeamPolarization, MicrowaveField, Polarization
 from .plotters import CouplingPlotter
 from .scans import SCAN_STORAGE_DEFAULTS, scan_grid
 from .simulator import (
@@ -128,6 +128,8 @@ __all__ = [
     "SlowHamiltonian",
     # microwaves
     "MicrowaveField",
+    "BeamPolarization",
+    "SPB_AXES",
     "Polarization",
     "Intensity",
     "GaussianBeam",

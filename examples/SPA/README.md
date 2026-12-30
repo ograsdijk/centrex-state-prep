@@ -16,6 +16,9 @@ The simulations in the accepted SPA paper (PRA, 2026) are **not** here. They are
 The saved outputs of all but the background-field notebook are from the original runs, before the same-J correction and
 the centrex-tlf 0.4.3 constants.
 
+The SPA1 horn is horizontal (k along x) and the SPA2 horn vertical (k along y). `SPA basic idea.ipynb` and the
+background-field notebook leave out the field component along each beam; `state_prep.BeamPolarization` includes it.
+
 Exploratory scan notebooks, near-duplicate variants and their saved results were removed on 2026-12-30. They are in the
 git history up to commit `7cd26c3`.
 

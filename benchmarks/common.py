@@ -277,7 +277,7 @@ def build_microwaves(hamiltonian: Any, trajectory: Any):
     def p_r(_position):
         return p_z / np.sqrt(np.sum(p_z**2))
 
-    k_vec = np.array((1.0, 0.0, 0.0))
+    k_vec = np.array((0.0, 1.0, 0.0))  # the SPA2 horn points vertically
     polarization = Polarization(p_r, k_vec, f_long=1)
     frequency = calculate_transition_frequency(
         J1_triplet_0,
@@ -389,7 +389,7 @@ def build_spa2_setup(*, js: Sequence[int] = (0, 1, 2, 3), v_forward: float = 184
 def build_cascade_microwaves(hamiltonian: Any, *, omega_nominal: Optional[float] = None):
     """SPA1 (J=0->1) and SPA2 (J=1->2) as a two-rung cascade, no background fields.
 
-    Same optics as `build_microwaves` -- pure z polarization, k along x, the 1 inch
+    Same optics as `build_microwaves` -- pure z polarization, the 1 inch
     FWHM Gaussian -- but two rungs and nothing stray. Each field's carrier is the
     transition frequency evaluated at *its own* beam centre.
 
@@ -411,13 +411,11 @@ def build_cascade_microwaves(hamiltonian: Any, *, omega_nominal: Optional[float]
     from state_prep.utils import calculate_transition_frequency
 
     sigma = 25.4e-3 / (2 * np.sqrt(2 * np.log(2)))
-    k_vec = np.array((1.0, 0.0, 0.0))
+    k_vecs = np.array(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)))  # SPA1 horizontal, SPA2 vertical
     p_z = np.array([0.0, 0.0, 1.0])
 
     def p_r(_position):
         return p_z / np.sqrt(np.sum(p_z**2))
-
-    polarization = Polarization(p_r, k_vec, f_long=1)
 
     rungs = [
         (0, 1, J0_triplet_0, J1_triplet_0, np.array((0.0, 0.0, 0.0))),
@@ -425,7 +423,8 @@ def build_cascade_microwaves(hamiltonian: Any, *, omega_nominal: Optional[float]
     ]
 
     fields, frequencies, positions = [], [], []
-    for jg, je, lower, upper, r0 in rungs:
+    for k_vec, (jg, je, lower, upper, r0) in zip(k_vecs, rungs):
+        polarization = Polarization(p_r, k_vec, f_long=1)
         frequency = calculate_transition_frequency(
             lower, upper, hamiltonian.H_R(r0), hamiltonian.QN
         )

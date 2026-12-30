@@ -181,6 +181,26 @@ same J transition, such as an RC tone next to SPA2, beat with each other: pass
 `allow_multitone_same_manifold=True` to `run` or `run_microwave_scan` to include them.
 Carriers more than 1 mHz apart count as distinct.
 
+## Field component along a microwave beam
+
+A beam polarized along z gets weaker towards its edges, so it also has a field component
+along its direction of travel. For the 1 inch SPA beams this is 8% (SPA2) and 17% (SPA1)
+of the main field one sigma from the centre, and it drives mF changes of 1.
+`BeamPolarization` includes it:
+
+```python
+polarization_spa1 = sp.BeamPolarization([0, 0, 1], k_vec=[1, 0, 0])  # horizontal horn
+polarization_spa2 = sp.BeamPolarization([0, 0, 1], k_vec=[0, 1, 0])  # vertical horn
+```
+
+Give the intensity profile the same `k`. Both vectors are in lab axes; for setups in the
+SPB axes pass `lab_to_solver=sp.SPB_AXES`. The older `Polarization` is unchanged. It assumes
+the SPB axes, so for SPA setups in lab axes its component is zero on the beam axis.
+
+It works in `run`, CPU scans and the GPU launcher. A small CPU scan took 2.3 times longer with
+it, see [PERFORMANCE_BENCHMARK_RESULTS.md](PERFORMANCE_BENCHMARK_RESULTS.md). The size assumes
+an ideal Gaussian beam at its focus.
+
 ## Starting states
 
 Each requested initial state is replaced by the eigenstate closest to it at the
