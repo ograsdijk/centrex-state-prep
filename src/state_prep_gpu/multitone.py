@@ -5,6 +5,7 @@ from operator import index
 from typing import Any, Optional
 
 from ._torch import torch as get_torch
+from ._frame import coupled_states, manifold_labels, rotating_frame_basis
 from ._reorder import reorder_evecs_batched
 from .slow_hamiltonian import BatchedSlowHamiltonianTerms, slow_hamiltonian_batch
 from .simulator import (BatchedSimulationOutput, _as_torch_complex, _normalize_dt,
@@ -16,6 +17,7 @@ def simulate_batched_multitone_shared_slow(
     psi0: Any, dt: Any, H_mu_upper_fields: Any, amp_t: Any,
     coupling_scales: Any, D_mu_diag_batch: Any,
     beat_angular_frequencies: Any, sample_times: Any,
+    manifolds: Optional[Any] = None,
     E0: Optional[Any] = None, B0: Optional[Any] = None,
     forward_velocities: Optional[Any] = None,
     reference_forward_velocity: Optional[float] = None,
@@ -39,6 +41,11 @@ def simulate_batched_multitone_shared_slow(
     Their origin must match the beat phase convention (normally entrance t=0).
     The upper (raising, <lower J|H|higher J>) component carries
     exp(+i*beat*t) and the lower its conjugate, matching the CPU path.
+
+    manifolds is the optional (n,) rotational J of each basis state. Couplings
+    that the DC field creates outside a field's own pair of manifolds are dropped,
+    because they rotate at the carrier. It is inferred from the frame shifts when
+    omitted; pass zeros to keep every element.
 
     Optional forward velocities scale reference dt and sample_times by
     reference_forward_velocity / speed, preserving the supplied spatial path.
@@ -114,6 +121,11 @@ def simulate_batched_multitone_shared_slow(
         dt_arr = (dt_arr[:,None] if dt_arr.ndim == 1 else dt_arr) * traversal[None]
     elif reference_forward_velocity is not None:
         raise ValueError('reference_forward_velocity requires forward_velocities')
+    phase_per_step = (frequencies.abs() * (scales != 0)).amax(dim=1) * (
+        dt_arr if dt_arr.ndim == 2 else dt_arr[:,None])
+    from state_prep.simulator import _warn_unresolved_beat
+    _warn_unresolved_beat(float(phase_per_step.max()), T)
+    manifolds = manifold_labels(torch, manifolds, shifts)
     initial_e = e[0] if E0 is None else torch.as_tensor(E0, device=device)
     initial_b = b[0] if B0 is None else torch.as_tensor(B0, device=device)
     if initial_e.shape != (3,) or initial_b.shape != (3,):
@@ -140,21 +152,43 @@ def simulate_batched_multitone_shared_slow(
             end.record(torch.cuda.current_stream(device))
             events.append((name,start,end,width))
     history, history_indices, cursor = _new_history(torch, psi, T, store_every)
-    diagonal = torch.arange(n, device=device)
+    # Eigenvectors that no field couples go last and stay out of the eigensolves.
+    coupled = coupled_states(torch, manifolds, upper)
+    k_n = int(coupled.sum())
+    diagonal = torch.arange(k_n, device=device)
     for slow_start in range(0, T-1, slow_eigh_chunk_size):
         slow_end = min(slow_start+slow_eigh_chunk_size, T-1)
         stamp = begin()
         slow_values, slow_vectors = torch.linalg.eigh(
             slow_hamiltonian_batch(terms, e[slow_start:slow_end], b[slow_start:slow_end]))
-        rotated_upper = slow_vectors.mH[:,None] @ (upper[None] @ slow_vectors[:,None])
-        finish('slow_eigh_and_microwave_rotate', stamp, slow_end-slow_start)
+        finish('slow_eigh', stamp, slow_end-slow_start)
+        # Tracking does not depend on the states. It also assigns every slow
+        # eigenvector to its manifold, which the rotated couplings need.
+        tracked_energies = torch.empty_like(slow_values)
+        for k in range(slow_end-slow_start):
+            stamp = begin() if (slow_start+k) % profile_step_stride == 0 else None
+            energies, tracked = reorder_evecs_batched(slow_vectors[k][None], slow_values[k][None],
+                                                      reference_vectors[None])
+            tracked_energies[k], reference_vectors = energies[0], tracked[0]
+            finish('tracking', stamp)
+        stamp = begin()
+        frame_vectors, order = rotating_frame_basis(torch, slow_vectors, tracked_energies, manifolds)
+        columns = torch.argsort((~coupled[order]).to(torch.int8), dim=-1, stable=True)
+        gather = columns[:,None].expand(-1,n,-1)
+        frame_vectors = torch.gather(frame_vectors, -1, gather)[...,:k_n]
+        slow_vectors = torch.gather(slow_vectors, -1, gather)
+        slow_values = torch.gather(slow_values, -1, columns)
+        order = torch.gather(order, -1, columns)
+        rotated_upper = frame_vectors.mH[:,None] @ (upper[None] @ frame_vectors[:,None])
+        del frame_vectors, gather, columns
+        finish('microwave_rotate', stamp, slow_end-slow_start)
         for tile_start in range(slow_start, slow_end, rotating_eigh_chunk_size):
             tile_end = min(tile_start+rotating_eigh_chunk_size, slow_end)
             width = tile_end-tile_start
             local = tile_start-slow_start
             stamp = begin()
             rot_values = torch.empty((width,batch,n), dtype=psi.real.dtype, device=device)
-            rot_vectors = torch.empty((width,batch,n,n), dtype=dtype, device=device)
+            rot_vectors = torch.empty((width,batch,k_n,k_n), dtype=dtype, device=device)
             # Cap workspace independently of total scan size; retain just the
             # eigensystems of this bounded time tile for sequential evolution.
             scan_width = max(1, max_eigh_matrices // width)
@@ -171,29 +205,30 @@ def simulate_batched_multitone_shared_slow(
                 matrix = torch.einsum('tbm,tmij->tbij', weights.to(dtype),
                                       rotated_upper[local:local+width])
                 matrix = matrix + matrix.mH
-                matrix[:,:,diagonal,diagonal] += slow_values[local:local+width,None]
-                matrix[:,:,diagonal,diagonal] += shifts[None,point_start:point_end]
-                values, vectors = torch.linalg.eigh(matrix.reshape(-1,n,n))
-                rot_values[:,point_start:point_end] = values.reshape(width,-1,n)
-                rot_vectors[:,point_start:point_end] = vectors.reshape(width,-1,n,n)
-                del matrix, values, vectors, weights
+                energies = (slow_values[local:local+width,None]
+                            + shifts[point_start:point_end][:,order[local:local+width]].transpose(0,1))
+                matrix[:,:,diagonal,diagonal] += energies[...,:k_n]
+                values, vectors = torch.linalg.eigh(matrix.reshape(-1,k_n,k_n))
+                rot_values[:,point_start:point_end,:k_n] = values.reshape(width,-1,k_n)
+                rot_values[:,point_start:point_end,k_n:] = energies[...,k_n:].real
+                rot_vectors[:,point_start:point_end] = vectors.reshape(width,-1,k_n,k_n)
+                del matrix, energies, values, vectors, weights
             finish('microwave_build_and_eigh', stamp, width)
             for offset in range(width):
                 step = tile_start+offset
                 k = local+offset
-                v, d = slow_vectors[k], slow_values[k]
+                v = slow_vectors[k]
                 stamp = begin() if step % profile_step_stride == 0 else None
-                _, tracked = reorder_evecs_batched(v[None], d[None], reference_vectors[None])
-                reference_vectors = tracked[0]
                 state = psi @ v.conj()
-                state = state @ rot_vectors[offset].conj()
+                state[...,:k_n] = state[...,:k_n] @ rot_vectors[offset].conj()
                 phases = torch.exp(-1j*rot_values[offset]*_dt_for_step(dt_arr,step))
                 state *= phases[:,None]
-                psi = (state @ rot_vectors[offset].mT) @ v.T
+                state[...,:k_n] = state[...,:k_n] @ rot_vectors[offset].mT
+                psi = state @ v.T
                 cursor = _store_history(history, history_indices, cursor, step+1, psi)
-                finish('tracking_and_state_update', stamp)
+                finish('state_update', stamp)
             # Release previous-tile views before constructing the next tile.
-            del rot_values, rot_vectors, phases, state, v, d
+            del rot_values, rot_vectors, phases, state, v
         del slow_values, slow_vectors, rotated_upper
     if profile_timings is not None:
         torch.cuda.synchronize(device)

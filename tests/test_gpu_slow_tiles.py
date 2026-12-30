@@ -101,6 +101,7 @@ def options(device, dtype=torch.complex128, *, dense=True, steps=137):
         amp_t=torch.tensor(np.ones((steps-1,batch,2)),device=device),
         coupling_scales=torch.tensor([[1.,0.6],[0.7,1.2],[1.3,0.8]],device=device),
         D_mu_diag_batch=torch.tensor(np.arange(batch)[:,None]*np.linspace(0.,0.01,n)[None,:],device=device),
+        manifolds=np.zeros(n,dtype=int),  # Toy levels without rotational manifolds.
         monitor_state_vectors=tensor(np.eye(n)[[0,4]]),store_every=17,block_eigh=True)
 
 

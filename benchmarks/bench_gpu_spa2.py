@@ -64,7 +64,7 @@ def make_torch_runner(
     block_eigh: bool | str = "auto",
     slow_eigh_chunk_size: Optional[int] = None,
     forward_velocities: Optional[np.ndarray] = None,
-    rotating_eigh_chunk_size: int = 8,
+    rotating_eigh_chunk_size: Optional[int] = None,
     max_eigh_matrices: int = 256,
 ):
     """Prepare a full PyTorch GPU propagation runner for the SPA2 scan."""
@@ -82,7 +82,7 @@ def make_torch_runner(
         return make_multitone_torch_runner(setup, n_steps=n_steps, detunings=detunings,
             intensity_prefactors=intensity_prefactors, forward_velocities=forward_velocities,
             complex_dtype=complex_dtype, slow_eigh_chunk_size=slow_eigh_chunk_size,
-            rotating_eigh_chunk_size=rotating_eigh_chunk_size, max_eigh_matrices=max_eigh_matrices)
+            rotating_eigh_chunk_size=8 if rotating_eigh_chunk_size is None else rotating_eigh_chunk_size, max_eigh_matrices=max_eigh_matrices)
 
     hamiltonian = setup["hamiltonian"]
     trajectory = setup["trajectory"]
@@ -149,6 +149,7 @@ def make_torch_runner(
             np.sqrt(intensity_prefactors)[:, field_index], dtype=torch.float64, device=device
         ),
         "D_mu_diag_batch": torch.as_tensor(d_mu_diag, dtype=dtype, device=device),
+        "manifolds": [int(q.J) for q in hamiltonian.QN],
         "E0": torch.as_tensor(e0[0], dtype=torch.float64, device=device),
         "B0": torch.as_tensor(b0[0], dtype=torch.float64, device=device),
         "monitor_state_vectors": torch.as_tensor(monitor_vectors, dtype=dtype, device=device),
@@ -170,6 +171,7 @@ def make_torch_runner(
             profile_timings=profile_timings,
             block_eigh=block_eigh,
             slow_eigh_chunk_size=slow_eigh_chunk_size,
+            rotating_eigh_chunk_size=rotating_eigh_chunk_size,
             **velocity_options,
             **inputs,
         )

@@ -284,6 +284,7 @@ def _coupled_eigen_blocks(
     shift_lo: np.ndarray,
     shift_hi: np.ndarray,
     tolerance: float,
+    layouts: Optional[dict] = None,
 ) -> tuple[np.ndarray, List[np.ndarray]]:
     """Group slow eigenstates that the microwaves couple appreciably.
 
@@ -297,19 +298,33 @@ def _coupled_eigen_blocks(
 
     Returns the indices of isolated states, which only acquire a phase, and the
     connected components of the kept couplings, which are solved as blocks.
-    Exactly decoupled states are isolated at any tolerance.
+    Exactly decoupled states are isolated at any tolerance; a tolerance of zero
+    separates only those and is not an approximation.
+
+    `layouts` optionally remembers results by coupling pattern. The pattern rarely
+    changes between timesteps, and comparing it costs far less than the graph search.
     """
-    gap = energies[:, None] - energies[None, :]
-    lo = gap + shift_lo
-    hi = gap + shift_hi
-    gap = np.minimum(np.abs(lo), np.abs(hi))
-    gap[(lo <= 0) & (hi >= 0)] = 0.0
-    adjacency = coupling_bound > tolerance * gap
+    if tolerance == 0:
+        adjacency = coupling_bound > 0
+    else:
+        gap = energies[:, None] - energies[None, :]
+        lo = gap + shift_lo
+        hi = gap + shift_hi
+        gap = np.minimum(np.abs(lo), np.abs(hi))
+        gap[(lo <= 0) & (hi >= 0)] = 0.0
+        adjacency = coupling_bound > tolerance * gap
     np.fill_diagonal(adjacency, False)
+    key = None if layouts is None else np.packbits(adjacency).tobytes()
+    if key is not None and key in layouts:
+        return layouts[key]
     n_components, labels = connected_components(adjacency, directed=False)
     counts = np.bincount(labels, minlength=n_components)
     isolated = np.flatnonzero(counts[labels] == 1)
     blocks = [np.flatnonzero(labels == k) for k in np.flatnonzero(counts > 1)]
+    if key is not None:
+        if len(layouts) >= 64:
+            layouts.clear()
+        layouts[key] = isolated, blocks
     return isolated, blocks
 
 
@@ -348,6 +363,13 @@ def _propagate_in_blocks(
             energies = energies[groups]
         psis[:, :, isolated] *= np.exp(-1j * energies * dt[:, None])[:, None, :]
 
+    # Equal-sized groups can rotate all their states in one multiplication.
+    members_of = None
+    if groups is not None:
+        counts = np.bincount(groups, minlength=n_rows)
+        if np.all(counts == counts[0]) and counts[0] > 1:
+            members_of = np.argsort(groups, kind="stable").reshape(n_rows, -1)
+
     populated = psis.any(axis=(0, 1))
     by_size: dict[int, list[np.ndarray]] = {}
     for block in blocks:
@@ -372,6 +394,20 @@ def _propagate_in_blocks(
             values, vectors = np.linalg.eigh(stack)
             if real:  # the states are complex, and mixed-dtype matmul is slow
                 vectors = vectors.astype(np.complex128)
+            if members_of is not None:
+                points = members_of[start:stop]  # (R, P)
+                states = psis[points]  # (R, P, S, n)
+                shape = (*points.shape, psis.shape[1], *indices.shape)
+                tmp = states[..., indices].transpose(0, 3, 1, 2, 4)  # (R, G, P, S, k)
+                packed = (stop - start, len(indices), -1, size)
+                tmp = (tmp.reshape(packed) @ vectors.conj()).reshape(tmp.shape)
+                tmp *= np.exp(
+                    -1j * values[:, :, None, :] * dt[points][:, None, :, None]
+                )[:, :, :, None, :]
+                tmp = (tmp.reshape(packed) @ vectors.swapaxes(-1, -2)).reshape(tmp.shape)
+                states[..., indices] = tmp.transpose(0, 2, 3, 1, 4).reshape(shape)
+                psis[points] = states
+                continue
             if groups is None:
                 points = slice(start, stop)
             else:
@@ -384,6 +420,115 @@ def _propagate_in_blocks(
             states[:, :, indices] = (tmp @ vectors.swapaxes(-1, -2)).transpose(0, 2, 1, 3)
             if groups is not None:
                 psis[points] = states
+
+
+def _manifold_labels(QN: list) -> Optional[np.ndarray]:
+    """Rotational manifold `J` of each basis state, or `None` if it has none."""
+    try:
+        return np.array([int(q.J) for q in QN])
+    except (AttributeError, TypeError):
+        return None
+
+
+def _warn_mixed_start(V: np.ndarray, manifolds: Optional[np.ndarray]) -> None:
+    """Warn if the starting eigenstates cannot be assigned to a `J` manifold.
+
+    Eigenstates are assigned by energy order at the start and tracked after that,
+    which needs a start where the DC field does not mix `J` strongly.
+    """
+    if manifolds is None:
+        return
+    own = (np.abs(V) ** 2 * (manifolds[:, None] == manifolds)).sum(axis=0)
+    if own.min() < 0.5:
+        warnings.warn(
+            "The DC field at the start of the trajectory mixes J so strongly that "
+            f"an eigenstate has only {own.min():.2f} of its weight in its assigned J. "
+            "Microwave couplings may be assigned to the wrong manifolds; start "
+            "the trajectory at a lower field.",
+            UserWarning,
+            stacklevel=4,
+        )
+
+
+def _rotating_frame_basis(
+    V: np.ndarray,
+    tracked_energies: np.ndarray,
+    manifolds: Optional[np.ndarray],
+) -> tuple[np.ndarray, Optional[np.ndarray]]:
+    """Slow eigenvectors for rotating microwave couplings, and the frame order.
+
+    The DC field mixes `J`, so `V^H H_mu V` also has elements within one `J`
+    manifold and between manifolds the microwave does not connect. In the lab
+    frame those oscillate at about the carrier frequency and average to zero. A
+    rotating frame that treats them as static turns them into spurious level
+    shifts, so the result depends on the choice of frame. They are removed by
+    keeping, in each eigenvector, only the components in its own manifold: a
+    coupling between bare manifolds `a` and `b` then only connects dressed
+    manifolds `a` and `b`.
+
+    Eigenvectors are assigned to manifolds by tracking them from the start of the
+    trajectory, so levels of different `J` may cross in energy. The second return
+    value is `None` without such a crossing. Otherwise `order[c]` is the starting
+    index of column `c`, and frame shifts must be taken as `shift[..., order]`.
+    """
+    if manifolds is None:
+        return V, None
+    order = np.argsort(tracked_energies, kind="stable")
+    columns = manifolds[order]
+    crossed = not np.array_equal(columns, manifolds)
+    return V * (manifolds[:, None] == columns), order if crossed else None
+
+
+class UnresolvedBeatWarning(UserWarning):
+    """The timestep is too long for the beat between two microwave tones."""
+
+
+#: Largest beat phase per step, in radians, before a frozen multitone run warns.
+#: With an RC tone 7.4 MHz from the SPA2 carrier, 1.7 rad per step gave population
+#: errors of 5e-3, 3.5 rad gave 0.15 and 7 rad gave 0.85.
+MAX_BEAT_PHASE_PER_STEP = 2.0
+
+
+def _warn_unresolved_beat(phase_per_step: float, N_steps: int) -> None:
+    if phase_per_step > MAX_BEAT_PHASE_PER_STEP:
+        needed = int(np.ceil(N_steps * phase_per_step / MAX_BEAT_PHASE_PER_STEP))
+        warnings.warn(
+            f"The beat between microwave tones advances {phase_per_step:.1f} rad per "
+            f"timestep, which the frozen propagator does not resolve; populations can "
+            f"be wrong by order 1. Use at least N_steps={needed} and check convergence.",
+            UnresolvedBeatWarning,
+            stacklevel=4,
+        )
+
+
+def _split_for_workers(
+    n_points: int, n_jobs: int, parameters: Optional[np.ndarray] = None
+) -> List[np.ndarray]:
+    """Split scan points over workers, keeping points that share a solve together.
+
+    `parameters` holds one row of microwave settings per point; points with equal
+    rows share their per-point eigensolves, but only within one worker. Whole
+    groups are assigned largest first to the worker with the fewest points. With
+    fewer groups than workers, groups are cut instead of leaving workers idle.
+    `None` keeps contiguous chunks.
+    """
+    if parameters is None:
+        chunks = np.array_split(np.arange(n_points), n_jobs)
+        return [chunk for chunk in chunks if chunk.size]
+    _, groups = np.unique(parameters, axis=0, return_inverse=True)
+    groups = groups.ravel()
+    order = np.argsort(groups, kind="stable")
+    sizes = np.bincount(groups)
+    if sizes.size < n_jobs:
+        return [chunk for chunk in np.array_split(order, n_jobs) if chunk.size]
+    members = np.split(order, np.cumsum(sizes)[:-1])
+    bins: List[List[np.ndarray]] = [[] for _ in range(n_jobs)]
+    loads = np.zeros(n_jobs, dtype=int)
+    for group in np.argsort(-sizes, kind="stable"):
+        worker = int(np.argmin(loads))
+        bins[worker].append(members[group])
+        loads[worker] += sizes[group]
+    return [np.sort(np.concatenate(parts)) for parts in bins]
 
 
 def _sample_offset(time_sampling: str) -> float:
@@ -850,6 +995,12 @@ class SimulationResult:
             if not state_mapper
             else state_mapper(state.normalize().remove_small_components(tol=tol))
         )
+        if isinstance(label, centrex_tlf.states.State):
+            label = (
+                label.normalize()
+                .remove_small_components(tol=tol)
+                .state_string_custom(["J", "mJ", "m1", "m2"])
+            )
         if position:
             ax.plot(self.z_array / 1e-2, probs, label=label)
             ax.set_xlabel(r"Z-position / cm")
@@ -1981,10 +2132,13 @@ class Simulator:
 
         Parallelism:
         - `workers=1` (the default) runs the serial shared-slow scan.
-        - `workers>1` or `workers=-1` splits the batch into contiguous chunks and
+        - `workers>1` or `workers=-1` splits the batch into chunks and
           runs one serial shared-slow scan per chunk with joblib's loky backend.
           Each chunk repeats the shared slow diagonalization, but the chunks run
           concurrently, so that duplication costs CPU rather than wall time.
+          Chunks are contiguous, except that velocity scans keep points with the
+          same microwave settings on one worker, so that they share eigensolves.
+          Results always come back in input order.
         - For production-sized scans this is a substantial win and is worth
           using. Output is bitwise identical to the serial path.
         - The win depends on BLAS being pinned (see `blas_threads`, on by
@@ -2088,15 +2242,16 @@ class Simulator:
             Automatically detect exact invariant Hamiltonian blocks shared by
             every scan point and solve them independently. The detector includes
             all configured microwave fields; detunings are diagonal and power
-            prefactors do not change the coupling support. Dense eigensolves are
-            used when no split is found. Set False to force dense solves.
+            prefactors do not change the coupling support. J manifolds that no
+            microwave field drives also stay out of the per-point solves, in any
+            DC field direction. Dense eigensolves are used when no split is
+            found. Set False to force dense solves.
             Per-point blocks are solved stacked across the batch with
             `np.linalg.eigh`; `eig_backend` selects the solver for the slow
             Hamiltonian and for dense per-point solves.
 
         coupling_tolerance:
-            `None` (default) solves the full rotating-frame eigenproblem for
-            every scan point, unchanged from previous behaviour. A small
+            `None` (default) drops no coupling, however small. A small
             positive value restricts each per-point solve to the slow
             eigenstates the microwaves couple appreciably.
 
@@ -2237,6 +2392,18 @@ class Simulator:
                 f"excited-J manifold(s) {multitone_jes}. Use "
                 "allow_multitone_same_manifold=True to enable the two-tone path."
             )
+        if multitone_jes and propagator == "frozen":
+            # Longest step on a uniform grid; graded grids stretch some steps further.
+            step = self.trajectory.get_T() / (N_steps - 1)
+            carriers = det_b + [float(mw.muW_freq) for mw in self.microwave_fields]
+            phase = 0.0
+            for indices in fields_by_je.values():
+                active = np.abs(carriers[:, indices] - carriers[:, indices[:1]])
+                active = (active * (inten_b[:, indices] > 0)).max(axis=1)
+                if time_scales is not None:
+                    active = active * time_scales
+                phase = max(phase, float(2 * np.pi * step * active.max()))
+            _warn_unresolved_beat(phase, N_steps)
         if workers != 1 and batch > 1:
             return self._run_microwave_scan_parallel_loky(
                 detunings_hz=det_b,
@@ -2295,6 +2462,13 @@ class Simulator:
             else None
         )
 
+        # Zero separates only states that no microwave field couples at all, such as
+        # every J manifold outside the driven transitions. That is exact, unlike a
+        # positive tolerance, so it is part of `block_eigh`.
+        layout_tolerance = coupling_tolerance
+        if layout_tolerance is None and block_eigh and propagator == "frozen":
+            layout_tolerance = 0.0
+
         if multitone_jes:
             component_hams = [
                 mw.get_H_t_components_func(
@@ -2352,8 +2526,8 @@ class Simulator:
                     # Passed only when set; see the single-tone call below.
                     **(
                         {}
-                        if coupling_tolerance is None
-                        else {"coupling_tolerance": coupling_tolerance}
+                        if layout_tolerance is None
+                        else {"coupling_tolerance": layout_tolerance}
                     ),
                 )
         else:
@@ -2390,8 +2564,8 @@ class Simulator:
                     # that predate the option keep working.
                     **(
                         {}
-                        if coupling_tolerance is None
-                        else {"coupling_tolerance": coupling_tolerance}
+                        if layout_tolerance is None
+                        else {"coupling_tolerance": layout_tolerance}
                     ),
                     **({} if real_phases is None else {"real_phases": real_phases}),
                 )
@@ -2466,9 +2640,18 @@ class Simulator:
                 forward_velocities=forward_velocities,
             )
 
-        chunk_indices = np.array_split(np.arange(batch), n_jobs)
+        chunk_indices = _split_for_workers(
+            batch,
+            n_jobs,
+            None
+            if forward_velocities is None
+            else np.concatenate((detunings_hz, intensity_prefactors), axis=1),
+        )
+        restore_order = np.argsort(np.concatenate(chunk_indices))
 
         def _run_chunk(indices: np.ndarray) -> MicrowaveScanResult:
+            # The parent process has already warned for the whole scan.
+            warnings.simplefilter("ignore", UnresolvedBeatWarning)
             return self.run_microwave_scan(
                 detunings_hz=detunings_hz[indices],
                 intensity_prefactors=intensity_prefactors[indices],
@@ -2493,7 +2676,7 @@ class Simulator:
             )
 
         results = Parallel(n_jobs=n_jobs, backend="loky")(
-            delayed(_run_chunk)(indices) for indices in chunk_indices if indices.size
+            delayed(_run_chunk)(indices) for indices in chunk_indices
         )
         first = results[0]
 
@@ -2504,13 +2687,13 @@ class Simulator:
         if store_final_probabilities:
             probabilities_final = np.concatenate(
                 [result.probabilities_final for result in results], axis=0
-            )
+            )[restore_order]
 
         monitor_probabilities_final = None
         if store_final_monitor_probabilities and first.monitor_probabilities_final is not None:
             monitor_probabilities_final = np.concatenate(
                 [result.monitor_probabilities_final for result in results], axis=0
-            )
+            )[restore_order]
 
         return MicrowaveScanResult(
             trajectory=self.trajectory,
@@ -2519,7 +2702,9 @@ class Simulator:
             initial_states=first.initial_states,
             hamiltonian=self.hamiltonian,
             t_array=first.t_array,
-            psis_final=np.concatenate([result.psis_final for result in results], axis=0),
+            psis_final=np.concatenate([result.psis_final for result in results], axis=0)[
+                restore_order
+            ],
             probabilities_final=probabilities_final,
             monitor_states=monitor_states,
             monitor_probabilities_final=monitor_probabilities_final,
@@ -2582,6 +2767,12 @@ class Simulator:
                 np.concatenate((coupling_scales, D_mu_diag_batch), axis=1),
                 axis=0, return_index=True, return_inverse=True,
             )
+        if time_scales is None or propagator != "frozen":
+            propagation_groups = [np.array([b]) for b in range(batch)]
+        else:
+            propagation_groups = [
+                np.flatnonzero(solve_groups == group) for group in range(len(solve_rows))
+            ]
 
         # Calculate Hamiltonian at tini
         H_tini = H_slow_t(t_array[0])
@@ -2616,6 +2807,8 @@ class Simulator:
             )
 
         # Initialize state vectors once, then replicate across batch
+        manifolds = _manifold_labels(self.hamiltonian.QN)
+        _warn_mixed_start(V_ref, manifolds)
         self.init_state_vecs(H_tini, V_0=V_ref)
         psis_batch = np.repeat(self.psis[None, :, :], batch, axis=0)
 
@@ -2632,6 +2825,7 @@ class Simulator:
         if coupling_tolerance is not None:
             shift_lo, shift_hi = _shift_difference_bounds(D_mu_diag_batch)
             max_coupling_scales = np.abs(coupling_scales).max(axis=0)
+            layouts: dict = {}
         for i, t in enumerate(tqdm(t_array[:-1], disable=not progress)):
             dt = t_array[i + 1] - t_array[i]
             t_sample = t + sample_offset * dt
@@ -2649,8 +2843,10 @@ class Simulator:
             gap_tracker.update(Es, t_sample)
 
             # Pre-rotate each microwave field into the slow-eigenbasis (shared across batch)
-            Vh = V.conj().T
-            H_mu_rot = [Vh @ H_mu_t(t_sample) @ V for H_mu_t in muw_hams]
+            V_mu, order = _rotating_frame_basis(V, Es, manifolds)
+            shifts = D_mu_diag_batch if order is None else D_mu_diag_batch[:, order]
+            Vh = V_mu.conj().T
+            H_mu_rot = [Vh @ H_mu_t(t_sample) @ V_mu for H_mu_t in muw_hams]
             # Checked every step, exactly, so a field that is complex only for
             # part of the trajectory is solved as complex there.
             real = real_phases is not None and not any(
@@ -2679,8 +2875,14 @@ class Simulator:
                 coupling_bound = max_coupling_scales[0] * np.abs(H_mu_rot[0])
                 for j in range(1, len(H_mu_rot)):
                     coupling_bound += max_coupling_scales[j] * np.abs(H_mu_rot[j])
+                reorder = slice(None) if order is None else np.ix_(order, order)
                 coupled = _coupled_eigen_blocks(
-                    coupling_bound, D, shift_lo, shift_hi, coupling_tolerance
+                    coupling_bound,
+                    D,
+                    shift_lo[reorder],
+                    shift_hi[reorder],
+                    coupling_tolerance,
+                    layouts,
                 )
 
             # Independent blocks, exact or approximate, and real full-size
@@ -2695,7 +2897,7 @@ class Simulator:
                 _propagate_in_blocks(
                     psis_slow,
                     *coupled,
-                    D + D_mu_diag_batch[solve_rows],
+                    D + shifts[solve_rows],
                     [
                         (coupling_scales[solve_rows, j], H_rot_j)
                         for j, H_rot_j in enumerate(H_mu_rot)
@@ -2708,16 +2910,9 @@ class Simulator:
                 V_ref = evecs
                 continue
 
-            solved = {}
-            for b in range(batch):
+            for members in propagation_groups:
+                b = int(members[0])
                 dt_point = dt * velocity_scales[b]
-                group = int(solve_groups[b])
-                if propagator == "frozen" and group in solved:
-                    D_rot, V_rot = solved[group]
-                    tmp2 = psis_slow[b] @ V_rot.conj()
-                    tmp2 *= np.exp(-1j * D_rot * dt_point)[None, :]
-                    psis_slow[b] = tmp2 @ V_rot.T
-                    continue
                 # Assemble rotating-frame Hamiltonian (in slow-eigenbasis)
                 H_rot = (coupling_scales[b, 0] * H_mu_rot[0]).copy()
                 for j in range(1, len(H_mu_rot)):
@@ -2736,7 +2931,7 @@ class Simulator:
                     # less accurate than `"frozen"` despite being faster per step.
                     # Check `bench_magnus_commutator.py` before selecting it; see
                     # `PROPAGATORS` above and Priority E in IMPROVEMENTS.md.
-                    delta = D + D_mu_diag_batch[b]
+                    delta = D + shifts[b]
                     A = H_rot * magnus_integral(delta, dt_point)
                     psis_slow[b] = apply_magnus_taylor(A, psis_slow[b]) * np.exp(
                         -1j * delta * dt_point
@@ -2745,7 +2940,7 @@ class Simulator:
 
                 # Add detunings + slow energies to diagonal
                 H_rot.flat[diag_idx] += D
-                H_rot.flat[diag_idx] += D_mu_diag_batch[b]
+                H_rot.flat[diag_idx] += shifts[b]
 
                 # Diagonalize rotating-frame Hamiltonian (per scan point)
                 if eig_backend == "zheevd":
@@ -2757,12 +2952,13 @@ class Simulator:
                 else:
                     raise ValueError("Unknown eig_backend. Expected 'zheevd' or 'numpy'.")
 
-                if time_scales is not None:
-                    solved[group] = (D_rot, V_rot)
-                phases_rot = np.exp(-1j * D_rot * dt_point)
-                tmp2 = psis_slow[b] @ V_rot.conj()
-                tmp2 *= phases_rot[np.newaxis, :]
-                psis_slow[b] = tmp2 @ V_rot.T
+                # Points of one group differ only in timestep, so their states are
+                # rotated together in one multiplication.
+                states = psis_slow[members]
+                tmp2 = states.reshape(-1, n) @ V_rot.conj()
+                tmp2 = tmp2.reshape(states.shape)
+                tmp2 *= np.exp(-1j * D_rot * (dt * velocity_scales[members])[:, None])[:, None]
+                psis_slow[members] = (tmp2.reshape(-1, n) @ V_rot.T).reshape(states.shape)
 
             # Rotate back out of the slow eigenbasis, once for the whole batch
             psis_batch = psis_slow @ V.T
@@ -2869,6 +3065,8 @@ class Simulator:
                 dtype=int,
             )
 
+        manifolds = _manifold_labels(self.hamiltonian.QN)
+        _warn_mixed_start(V_ref, manifolds)
         self.init_state_vecs(H_tini, V_0=V_ref)
         psis_batch = np.repeat(self.psis[None, :, :], batch, axis=0)
 
@@ -2878,6 +3076,7 @@ class Simulator:
         if coupling_tolerance is not None:
             shift_lo, shift_hi = _shift_difference_bounds(D_mu_diag_batch)
             max_coupling_scales = np.abs(coupling_scales).max(axis=0)
+            layouts: dict = {}
         for i, t in enumerate(tqdm(t_array[:-1], disable=not progress)):
             dt = t_array[i + 1] - t_array[i]
             t_sample = t + sample_offset * dt
@@ -2901,13 +3100,15 @@ class Simulator:
             last_evecs = evecs
             gap_tracker.update(Es, t_sample)
 
-            Vh = V.conj().T
+            V_mu, order = _rotating_frame_basis(V, Es, manifolds)
+            shifts = D_mu_diag_batch if order is None else D_mu_diag_batch[:, order]
+            Vh = V_mu.conj().T
             upper_rot: list[np.ndarray] = []
             lower_rot: list[np.ndarray] = []
             for component_t in component_hams:
                 upper, lower = component_t(t_sample)
-                upper_rot.append(Vh @ upper @ V)
-                lower_rot.append(Vh @ lower @ V)
+                upper_rot.append(Vh @ upper @ V_mu)
+                lower_rot.append(Vh @ lower @ V_mu)
 
             beat_phases = [
                 (field_idx, np.exp(1j * delta_omega * t_sample * velocity_scales))
@@ -2943,8 +3144,14 @@ class Simulator:
                     coupling_bound += max_coupling_scales[field_idx] * (
                         np.abs(upper_rot[field_idx]) + np.abs(lower_rot[field_idx])
                     )
+                reorder = slice(None) if order is None else np.ix_(order, order)
                 coupled = _coupled_eigen_blocks(
-                    coupling_bound, D, shift_lo, shift_hi, coupling_tolerance
+                    coupling_bound,
+                    D,
+                    shift_lo[reorder],
+                    shift_hi[reorder],
+                    coupling_tolerance,
+                    layouts,
                 )
             elif propagator == "frozen" and rotating_blocks is not None:
                 coupled = np.empty(0, dtype=np.int64), rotating_blocks
@@ -2958,7 +3165,7 @@ class Simulator:
                     terms.append((scaled, upper_rot[field_idx]))
                     terms.append((scaled.conj(), lower_rot[field_idx]))
                 _propagate_in_blocks(
-                    psis_slow, *coupled, D + D_mu_diag_batch, terms, dt * velocity_scales
+                    psis_slow, *coupled, D + shifts, terms, dt * velocity_scales
                 )
                 psis_batch = psis_slow @ V.T
                 V_ref = evecs
@@ -2979,7 +3186,7 @@ class Simulator:
                     group = int(kernel_groups[b])
                     cached = integrated_fields.get(group)
                     if cached is None:
-                        delta = D + D_mu_diag_batch[b]
+                        delta = D + shifts[b]
                         e_delta = np.exp(1j * delta * dt_point)
                         outer = np.outer(e_delta, e_delta.conj())
                         gaps = delta[:, None] - delta[None, :]
@@ -3025,7 +3232,7 @@ class Simulator:
                         + phase.conjugate() * lower_rot[field_idx]
                     )
                 H_rot.flat[diag_idx] += D
-                H_rot.flat[diag_idx] += D_mu_diag_batch[b]
+                H_rot.flat[diag_idx] += shifts[b]
 
                 if eig_backend == "zheevd":
                     D_rot, V_rot, info_rot = zheevd(H_rot)
@@ -3261,6 +3468,8 @@ class Simulator:
             )
 
         # Initialize state vectors
+        manifolds = _manifold_labels(self.hamiltonian.QN)
+        _warn_mixed_start(V_ref, manifolds)
         self.init_state_vecs(H_tini, V_0=V_ref)
 
         # Initialize containers to store results (possibly downsampled)
@@ -3319,11 +3528,17 @@ class Simulator:
             # D = D[index]
             # V = V[:, index]
 
+            # Reorder eigenvectors and energies
+            Es, evecs = reorder_evecs(V, D, V_ref)
+            last_evecs = evecs
+            gap_tracker.update(Es, t_sample)
+
             # Build rotating-frame Hamiltonian in the slow-eigenbasis.
             # Since V diagonalizes H_slow_i, we have V^H H_slow_i V = diag(D),
             # so we only need to rotate the microwave part.
-            H_rot = V.conj().T @ H_mu_i @ V
-            H_rot = H_rot + D_mu
+            V_mu, order = _rotating_frame_basis(V, Es, manifolds)
+            H_rot = V_mu.conj().T @ H_mu_i @ V_mu
+            H_rot = H_rot + (D_mu if order is None else D_mu[np.ix_(order, order)])
             H_rot[np.diag_indices_from(H_rot)] += D
 
             # Diagonalize the Hamiltonian in the rotating frame
@@ -3339,12 +3554,6 @@ class Simulator:
                 D_rot, V_rot = np.linalg.eigh(H_rot)
             else:
                 raise ValueError("Unknown eig_backend. Expected 'zheevd' or 'numpy'.")
-
-            # Reorder eigenvectors and energies
-            Es, evecs = D, V
-            Es, evecs = reorder_evecs(evecs, Es, V_ref)
-            last_evecs = evecs
-            gap_tracker.update(Es, t_sample)
 
             # Compute the propagator
             # Combine the unitary matrices

@@ -55,15 +55,11 @@ def matrix_to_states(
         # Find state vector
         state_vector = V[:, i]
 
-        # Ensure that largest component has positive sign
+        # Ensure that largest component is real and positive
         index = np.argmax(np.abs(state_vector))
-        state_vector = state_vector * np.sign(state_vector[index])
+        state_vector = state_vector * np.conj(np.sign(state_vector[index]))
 
-        state = State()
-
-        # Get data in correct format for initializing state object
-        for j, amp in enumerate(state_vector):
-            state += amp * QN[j]
+        state = vector_to_state(state_vector, QN)
 
         if E is not None:
             state.energy = E[i]
@@ -73,6 +69,51 @@ def matrix_to_states(
 
     # Return the list of states
     return eigenstates
+
+
+def flip_projections(state: UncoupledState) -> UncoupledState:
+    """
+    Return `state` with the sign of mJ, m1 and m2 reversed in every component.
+
+    The amplitudes are kept as they are. This is time reversal without its
+    m-dependent phases, so for a superposition it is not the time-reversed state.
+    """
+    return UncoupledState(
+        [
+            (
+                amp,
+                UncoupledBasisState(
+                    J=b.J,
+                    mJ=-b.mJ,
+                    I1=b.I1,
+                    m1=-b.m1,
+                    I2=b.I2,
+                    m2=-b.m2,
+                    Omega=b.Omega,
+                    P=b.P,
+                    electronic_state=b.electronic_state,
+                    v=b.v,
+                ),
+            )
+            for amp, b in state.data
+        ]
+    )
+
+
+def print_state(state, tol: float = 0.1, probabilities: bool = False) -> None:
+    """
+    Print the components of `state` with an amplitude above `tol`, largest first.
+
+    The overall phase is chosen so that the largest amplitude is real and positive.
+    """
+    data = sorted(state.data, key=lambda item: -abs(item[0]))
+    if not data:
+        return
+    phase = np.conj(data[0][0]) / abs(data[0][0])
+    for amp, basis_state in data:
+        if abs(amp) > tol:
+            value = f"{abs(amp) ** 2:.4f}" if probabilities else f"{complex(amp * phase):+.4f}"
+            print(f"{value} x {basis_state.state_string()}")
 
 
 def find_max_overlap_idx(state_vec: np.ndarray, V_matrix: np.ndarray) -> int:
@@ -422,9 +463,13 @@ def calculate_transition_frequency(
     ham: npt.NDArray[np.complex128],
     QN: Sequence[UncoupledBasisState],
 ) -> float:
+    """
+    Transition frequency in Hz between the eigenstates of `ham` closest to the two
+    states. Always positive, whichever state is passed first.
+    """
     D, V = np.linalg.eigh(ham)
     svec1 = state1.state_vector(QN)
     svec2 = state2.state_vector(QN)
     id1 = find_closest_vector_idx(svec1, V)
     id2 = find_closest_vector_idx(svec2, V)
-    return (D[id2] - D[id1]).real / (2 * np.pi)
+    return abs(D[id2] - D[id1]) / (2 * np.pi)

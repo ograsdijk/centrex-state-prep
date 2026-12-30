@@ -38,8 +38,11 @@ uv run jupyter lab
 
 The examples under `examples/` are the best place to start. `examples/SPA`
 covers state preparation by adiabatic passage, `examples/SPB` and
-`examples/SPB_high_field` cover the branching variants, and
+`examples/SPB_high_field` each hold one SPB example (low and high electric field), and
 `examples/batched_mu_scan_cpu.py` is a short end-to-end script.
+`examples/SPA/SPA1 and SPA2 with background fields and RC leakage.ipynb` shows how to
+set up several background fields, including RC tones with their own carriers, and
+how far the J basis has to go.
 
 ## A minimal simulation
 
@@ -94,10 +97,10 @@ beam angle. `result.t_array` uses reference-trajectory time;
 
 Frozen microwave eigensolves are reused for identical detuning/power rows.
 The CPU's optional multitone path still shares slow eigensolves, but evaluates
-beat phases at each velocity's elapsed time and retains separate full solves.
+beat phases at each velocity's elapsed time and solves each point separately.
 No speed-dependent detuning or Doppler correction is added automatically.
-With `workers>1`, sharing is within each worker's chunk; each chunk repeats the
-shared solves, so worker count should be benchmarked for a velocity ensemble.
+With `workers>1`, points with identical detuning/power rows are kept on one worker
+so that they share eigensolves. Each worker still repeats the slow eigensolves.
 
 The CPU/GPU launcher also accepts an optional `forward_velocities` array `(B,)`
 in its `--parameters` NPZ file, alongside `(B,M)` detunings and intensity
@@ -149,13 +152,23 @@ Hamiltonian blocks and diagonalize them independently when the detected split
 is substantial. Scans solve equal-size blocks stacked across scan points and
 skip blocks that hold no population. Detection includes the active field and microwave couplings
 across the sampled trajectory, so transverse terms or differently oriented
-microwaves can merge blocks. Use `block_eigh=False` to force dense eigensolves.
+microwaves can merge blocks. In scans, J manifolds that no microwave field drives
+are also left out of the per-point solves, whatever the field directions. Use
+`block_eigh=False` to force dense eigensolves.
+
+Microwave couplings that the DC field creates outside a tone's own pair of J
+manifolds rotate at the carrier and are dropped. Results from before 2026-12-30
+include them; see `PERFORMANCE_BENCHMARK_RESULTS.md` for the size of the error.
+
+Scans with beating tones raise `UnresolvedBeatWarning` when `N_steps` is too small
+for the frozen propagator to follow the beat.
 
 `run_microwave_scan(..., coupling_tolerance=1e-8)` is an opt-in approximation
 that restricts each scan point's eigensolve to the slow eigenstates the
 microwaves couple appreciably. The slow Hamiltonian is still solved in the full
-basis, so it is not a basis truncation, and it also helps with non-collinear
-fields where no exact blocks exist, and with an RC tone on the multitone path.
+basis, so it is not a basis truncation. Undriven J manifolds are already left out
+by default, so it adds little on single-tone scans; it helps most with an RC tone
+of mixed polarization on the multitone path.
 Check a new setup against the default
 (`None`) first; see the docstring and `PERFORMANCE_BENCHMARK_RESULTS.md`.
 

@@ -1,10 +1,15 @@
 """Source-checked benchmark variants of the current production velocity scan.
 
-These experiments deliberately do not change public APIs or production defaults.
+The group-preserving worker split, grouped state updates and eight-step GPU tiles
+are in production since 2026-12-29. The prototypes therefore patch a fixed earlier
+revision, which also predates the removal of same-J microwave terms.
 """
 from pathlib import Path
+import subprocess
 import sys
 import types
+
+PROTOTYPE_REVISION = '7cd26c3'
 
 
 def replace(source, old, new):
@@ -22,9 +27,15 @@ def clone(module, suffix, source):
     return result
 
 
+def pinned_source(path):
+    """Source these prototypes were written against, before they went into production."""
+    return subprocess.check_output(['git', 'show', f'{PROTOTYPE_REVISION}:src/{path}'],
+                                   cwd=Path(__file__).resolve().parents[1], text=True, encoding='utf-8')
+
+
 def cpu_variant(*, grouped=False, partitioned=False):
     import state_prep.simulator as module
-    source = Path(module.__file__).read_text()
+    source = pinned_source('state_prep/simulator.py')
     if grouped:
         start = source.index('    def _time_evolve_mu_batched_shared_slow(')
         end = source.index('    def _time_evolve_mu_batched_shared_slow_multitone(', start)
@@ -83,7 +94,9 @@ def cpu_variant(*, grouped=False, partitioned=False):
 
 def gpu_variant(*, grouped=False, full_chunk=0):
     import state_prep_gpu.simulator as module
-    source = Path(module.__file__).read_text()
+    source = pinned_source('state_prep_gpu/simulator.py')
+    clone(module, 'blocks', pinned_source('state_prep_gpu/_blocks.py'))
+    source = source.replace('from ._blocks import', 'from ._velocity_blocks import')
     start = source.index('def simulate_batched_scalar_microwaves_shared_slow(')
     end = source.index('\ndef _as_torch_complex(', start)
     method = source[start:end]

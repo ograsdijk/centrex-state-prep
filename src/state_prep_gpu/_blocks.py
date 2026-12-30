@@ -59,11 +59,3 @@ def eigh_in_blocks(matrix, blocks):
         torch.gather(vectors_full, -1, order.unsqueeze(-2).expand(*order.shape[:-1], n, n)),
         torch.gather(labels_full, -1, order),
     )
-
-
-def rotating_frame_blocks(labels, blocks):
-    """Recompute sector columns after each slow spectrum sort, on-device."""
-    import torch
-
-    order = torch.argsort(labels, stable=True)
-    return list(torch.split(order, [len(block) for block in blocks]))

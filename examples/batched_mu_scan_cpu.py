@@ -4,6 +4,7 @@ import numpy as np
 
 import centrex_tlf
 
+from state_prep.approximate_states import J0_singlet, J1_singlet
 from state_prep.electric_fields import ElectricField
 from state_prep.hamiltonians import SlowHamiltonian
 from state_prep.intensity_profiles import GaussianBeam
@@ -11,6 +12,7 @@ from state_prep.magnetic_fields import MagneticField
 from state_prep.microwaves import MicrowaveField, Polarization
 from state_prep.simulator import Simulator
 from state_prep.trajectory import Trajectory
+from state_prep.utils import calculate_transition_frequency
 
 
 def main() -> None:
@@ -34,7 +36,9 @@ def main() -> None:
     # Define a microwave at a reference power P0.
     # For a scan in power only, we pass intensity_prefactors = P / P0.
     P0 = 1.0  # W
-    muW_freq = 26.668e9  # Hz (example value)
+    muW_freq = calculate_transition_frequency(
+        J0_singlet, J1_singlet, slow.H_R(np.zeros(3)), slow.QN
+    )
 
     intensity = GaussianBeam(
         power=P0,

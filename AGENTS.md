@@ -38,7 +38,7 @@ CUDA setup (see `src/state_prep_gpu/README.md`).
 invent `ruff`/`black` invocations.
 
 ```bash
-.\.venv\Scripts\python.exe -m pytest        # 31 tests + 1 skipped, ~70 s
+.\.venv\Scripts\python.exe -m pytest        # 564 tests with a CUDA GPU; run files in parallel
 ```
 
 The suite covers scan agreement (shared-slow versus repeated `run()`), the
@@ -87,6 +87,8 @@ flattened rows.
 - `bench_trotter_conditioning.py` — exact versus split-step propagator.
 - `bench_coupling_tolerance.py` — full per-point solves versus
   `coupling_tolerance`, on SPA2 and the cascade, aligned and non-collinear.
+- `bench_scan_sharing.py` — grouping of identical microwave settings on CPU and GPU,
+  and batched GPU timesteps, each against the same code without it.
 - `paired.py` — the before/after runner. Use it rather than timing pairs.
 
 Every benchmark writes JSON with `benchmark`, `generated_at`, `environment`,
@@ -113,7 +115,7 @@ Every benchmark writes JSON with `benchmark`, `generated_at`, `environment`,
   `calculate_microwave_power`, and setters `set_frequency/set_position/set_power`.
 - `intensity_profiles.py` — `GaussianBeam`, `BesselGaussianBeam`,
   `MeasuredBeam`, `BackgroundField`, all implementing `I_R(R)` / `E_R(R)`.
-- `simulator.py` — the engine (~1.7k lines). `Simulator`, `SimulationResult`,
+- `simulator.py` — the engine (~3.7k lines). `Simulator`, `SimulationResult`,
   `MicrowaveScanResult`, and `limit_blas_threads`. See below.
 - `scans.py` — `scan_grid` builds the `(B, M)` detuning and prefactor arrays,
   including the case where a physically fixed source stays at zero detuning
@@ -139,8 +141,8 @@ Every benchmark writes JSON with `benchmark`, `generated_at`, `environment`,
 6. `sim.run(...)` → `SimulationResult`, or `sim.run_microwave_scan(...)` → `MicrowaveScanResult`
 
 `examples/batched_mu_scan_cpu.py` is the shortest end-to-end example; the
-notebooks under `examples/SPA`, `examples/SPB`, `examples/SPB_high_field` are the
-real workflows.
+notebooks under `examples/SPA`, `examples/SPB`, `examples/SPB_high_field` show
+complete workflows.
 
 ### `Simulator.run(...)` storage flags
 
@@ -179,6 +181,16 @@ instead of looping `run()` whenever `H_slow(t)` is identical across points.
   where process startup dominates, and there is no automatic size-based
   fallback, so keep `workers=1` there. `workers=1` never enters the loky path at
   all.
+- Microwave couplings within one J manifold, or between manifolds a tone does not
+  drive, are dropped (`_rotating_frame_basis`; `_frame.py` on the GPU). The DC field
+  creates them, but they rotate at the carrier. `tests/test_same_manifold_couplings.py`
+  guards this by describing one tone in two rotating frames.
+- `block_eigh=True` also keeps J manifolds without microwave coupling out of the
+  per-point solves. That is exact and works for any DC field direction.
+- Velocity scans keep points with identical microwave settings on one worker
+  (`_split_for_workers`) and rotate their states together.
+- `UnresolvedBeatWarning`: the beat between tones advances more than 2 rad per
+  timestep, so the frozen propagator cannot follow it. Raise `N_steps`.
 - `coupling_tolerance` (default `None`, off) restricts each per-point
   rotating-frame solve to the slow eigenstates the microwaves couple
   appreciably: a coupling is dropped when `|C_ij| <= tol * |d_i - d_j|` for
@@ -209,6 +221,9 @@ Flat and array-based on purpose — it does *not* consume `state_prep` objects.
   `slow_hamiltonian_batch(terms, E, B)`.
 - `simulator.py` — `simulate_batched(...)` plus dense-microwave,
   scalar-envelope, compact-microwave, and shared-slow scan variants.
+- `multitone.py` — shared-slow scan with several carriers on one J manifold.
+- `_frame.py` — J manifold assignment of slow eigenvectors; which states are driven.
+- `_blocks.py` — exact block detection and block eigensolves.
 - `_reorder.py` — batched eigenvector reordering on GPU.
 - `_torch.py` — lazy PyTorch import. PyTorch is never imported at package
   import time; simulation entry points raise an actionable error if it is
