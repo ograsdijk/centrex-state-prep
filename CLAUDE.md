@@ -32,4 +32,5 @@ batched path. Python 3.11, `uv`, `src/` layout, venv at `.venv/`.
   and `benchmarks/common.py` already provide the SPA2 setup — reuse it.
 - **Physics constants and unit scalings are intentional.** Flag anything that
   looks wrong; don't silently change it.
-- Working branch at time of writing is `batching`; `main` is the default branch.
+- `main` is the default branch; work goes through short-lived branches and PRs on
+  `ograsdijk/centrex-state-prep`. Pass `-R` to `gh`, which defaults to the upstream repo.
