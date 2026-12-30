@@ -1,5 +1,11 @@
 # Performance Benchmark Results
 
+## Field component along the microwave beam (2026-12-30)
+
+`BeamPolarization` includes it. One CPU scan of the SPA1 + SPA2 cascade (12 points, 300 steps, 3 repeats after a warmup) takes 0.61 ± 0.01 s with the component and 0.27 s without, because the component couples mF levels that are otherwise solved separately.
+
+Effect on J populations, on the beam axis at 184 m/s without background fields: SPA1 gains a peak of 0.14 at -4 MHz (0.01 without), from the J = 1, mJ = ±1 levels. After SPA1 at 13340 MHz with the Earth's field, the SPA2 plateau goes from 0.982 to 0.967 at 0.4 times nominal power, and from 1.000 to 0.962 at nominal power (0.2 and 0.28 mW). This assumes ideal Gaussian beams.
+
 ## Close carriers on one J transition (2026-12-30)
 
 `run`, the CPU scan and the GPU input helper compared carriers with a relative tolerance of 1e-5, so two tones closer than 133 kHz (J = 0 to 1) or 267 kHz (J = 1 to 2) were treated as one, without a beat or a warning. For one tone described in two rotating frames at 250 V/cm, this changed populations of field-dressed levels by 0.009 for a 10 kHz offset and by 0.41 for 100 kHz. With the comparison fixed both agree to 1e-5. Larger offsets, and detunings passed to the scan, were not affected.

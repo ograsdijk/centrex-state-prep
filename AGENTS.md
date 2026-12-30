@@ -38,7 +38,7 @@ CUDA setup (see `src/state_prep_gpu/README.md`).
 invent `ruff`/`black` invocations.
 
 ```bash
-.\.venv\Scripts\python.exe -m pytest        # 601 tests with a CUDA GPU; run files in parallel
+.\.venv\Scripts\python.exe -m pytest        # 618 tests with a CUDA GPU; run files in parallel
 ```
 
 The suite covers scan agreement (shared-slow versus repeated `run()`), the
@@ -109,7 +109,8 @@ Every benchmark writes JSON with `benchmark`, `generated_at`, `environment`,
   magnetic_field)` builds the TlF hyperfine + Stark + Zeeman Hamiltonian via
   `centrex_tlf`; exposes `QN`, `H_R`, `get_H_t_func()`. `SlowHamiltonianOld` is
   the legacy pickle-file path.
-- `microwaves.py` — `Polarization`, `MicrowaveField(Jg, Je, intensity,
+- `microwaves.py` — `Polarization`, `BeamPolarization` (includes the field component along
+  the beam, in lab axes), `MicrowaveField(Jg, Je, intensity,
   polarization, muW_freq, QN, background_field=False)`; coupling-matrix
   generation (`H_list`), rotating-frame shift matrix `D`, `calculate_rabi_rate`,
   `calculate_microwave_power`, and setters `set_frequency/set_position/set_power`.
@@ -151,6 +152,14 @@ complete workflows.
 `microwaves.same_carrier`, never `np.isclose`: its default tolerance is 267 kHz at
 26.7 GHz. Compare populations in field-dressed levels; those of bare J states depend on
 the rotating frame while a DC field is on (`tests/test_several_carriers.py`).
+
+### Polarization axes
+
+`Polarization` takes `p_R_main` in the SPB axes (z along lab X) when it calculates the
+component along the beam, but `k_vec` and positions in lab axes. SPA setups give both in lab
+axes and get zero on the beam axis. Do not change that default: SPB examples rely on it. Use
+`BeamPolarization` for new work (`tests/test_beam_polarization.py`). In the experiment the
+SPA1 horn is horizontal (k along x) and the SPA2 horn vertical (k along y).
 
 ### Starting states
 

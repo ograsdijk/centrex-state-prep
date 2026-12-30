@@ -19,6 +19,12 @@ from .intensity_profiles import Intensity
 class Polarization:
     """
     Class for representing polarization of microwave fields.
+
+    By default the longitudinal component assumes that `p_R_main` is given in the xyz
+    axes of the SPB setups (z along lab X, x along lab Z), while `k_vec` and positions
+    are in lab axes. With `p_R_main` in lab axes, as in the SPA setups, it takes the
+    field gradient along the wrong direction; on the beam axis the result is zero.
+    `BeamPolarization` handles both cases.
     """
 
     p_R_main: Callable  # Main component of polarization
@@ -125,6 +131,81 @@ class Polarization:
             p = p / np.sqrt(np.sum(np.abs(p) ** 2))
 
             return p
+
+
+#: `lab_to_solver` for setups whose fields and states use the SPB axes: z along the lab X
+#: axis and x along the lab Z axis, the same as `ElectricField.R_to_r`.
+SPB_AXES = np.array([[0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]])
+
+
+class BeamPolarization:
+    """
+    Polarization of a beam of finite width, with its field component along the beam.
+
+    A beam that gets weaker along its polarization must have a component along k, because
+    div E = 0. For the main field E and polarization p this is `(p . grad E) / (i k E)`
+    relative to the local main field: 90 degrees out of phase, zero at the beam centre and
+    opposite on its two sides. It is of first order in 1 / (k * beam width). For a Gaussian
+    beam of 10.8 mm it is within 3% of the exact value at 26.7 GHz, and within 14% (too
+    small) at 13.3 GHz, up to two sigma from the centre.
+
+    `p_R_main` is not normalised here, so use a unit vector. The component along the beam is
+    added to it, and the main field therefore stays that of the intensity profile.
+
+    inputs:
+    p_R_main      : main polarization, a vector or a function of position, in the axes used
+                    for the DC fields and states
+    k_vec         : direction of travel in lab axes, the same as `k` of the intensity profile
+    f_long        : factor on the component along the beam; 0 leaves it out
+    lab_to_solver : rotation from lab axes to the axes of `p_R_main`. The default is for
+                    setups entirely in lab axes; use `SPB_AXES` for the SPB examples
+    """
+
+    def __init__(
+        self,
+        p_R_main,
+        k_vec: np.ndarray,
+        f_long: float = 1.0,
+        lab_to_solver: Optional[np.ndarray] = None,
+    ) -> None:
+        if not callable(p_R_main):
+            vector = np.array(p_R_main)
+            p_R_main = lambda R: vector
+        self.p_R_main = p_R_main
+        self.k_vec = np.array(k_vec, dtype=float)
+        self.f_long = f_long
+        self.lab_to_solver = np.eye(3) if lab_to_solver is None else np.array(lab_to_solver)
+        if not np.isclose(np.linalg.norm(self.k_vec), 1.0, rtol=0, atol=1e-9):
+            raise ValueError("k_vec must be a unit vector")
+        if not np.allclose(self.lab_to_solver @ self.lab_to_solver.T, np.eye(3)):
+            raise ValueError("lab_to_solver must be a rotation matrix")
+
+    def p_R(self, R: np.ndarray, ip: Intensity = None, freq: float = 0) -> np.ndarray:
+        """
+        Polarization at position R, relative to the local main field of `ip`.
+        """
+        p_main = np.asarray(self.p_R_main(R), dtype=complex)
+        if ip is None or not freq or not self.f_long:
+            return p_main
+
+        p_lab = self.lab_to_solver.T @ p_main
+        if abs(p_lab @ self.k_vec) > 1e-6 * np.linalg.norm(p_lab):
+            raise ValueError(
+                "The main polarization must be perpendicular to k_vec. Check that both use "
+                "the same axes, or set lab_to_solver."
+            )
+        E = ip.E_R(R)
+        if E == 0:
+            return p_main
+
+        # p . grad E, from central differences along each lab axis
+        step = 1e-5
+        gradient = np.array(
+            [(ip.E_R(R + d) - ip.E_R(R - d)) / step for d in step / 2 * np.eye(3)]
+        )
+        k = 2 * np.pi * freq / constants.c
+        p_long = self.f_long * (p_lab @ gradient) / (1j * k * E)
+        return p_main + p_long * (self.lab_to_solver @ self.k_vec)
 
 
 def _field_sampler(E_t: Callable, p_t: Callable, cache: Optional[dict]) -> Callable:

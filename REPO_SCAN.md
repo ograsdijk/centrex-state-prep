@@ -33,7 +33,7 @@ This is the original CPU-oriented simulation package.
 - `hamiltonians.py`: Defines `SlowHamiltonian`, which builds the TlF slow Hamiltonian from `centrex_tlf` field-independent terms and field callables.
 - `electric_fields.py`: Electric-field wrappers and helpers for analytic fields, CSV interpolation, and SPB pickle-backed finite-element field profiles.
 - `magnetic_fields.py`: Magnetic-field wrapper with plotting support.
-- `microwaves.py`: Microwave polarization, intensity coupling, rotating-frame diagonal shifts, coupling matrix generation, Rabi-rate and power helpers.
+- `microwaves.py`: Microwave polarization (`BeamPolarization` includes the field component along the beam), intensity coupling, rotating-frame diagonal shifts, coupling matrix generation, Rabi-rate and power helpers.
 - `intensity_profiles.py`: Gaussian, Bessel-Gaussian, measured, and uniform background microwave intensity profiles.
 - `trajectory.py`: Straight-line trajectory object.
 - `utils.py`: Eigenvector reordering, state-vector conversion, basis generation, legacy Hamiltonian loading, and transition-frequency calculation.
