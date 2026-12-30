@@ -3,10 +3,8 @@ import numpy as np
 
 
 def uses_multitone(fields):
-    carriers = {}
-    for field in fields:
-        carriers.setdefault(field.Je, set()).add(round(float(field.muW_freq), 6))
-    return any(len(values) > 1 for values in carriers.values())
+    from state_prep.microwaves import manifolds_with_several_carriers
+    return bool(manifolds_with_several_carriers(fields))
 
 
 def prepare_multitone_inputs(setup, detunings, powers, *, steps,
@@ -15,7 +13,7 @@ def prepare_multitone_inputs(setup, detunings, powers, *, steps,
     import torch
     from state_prep_gpu.microwave_factors import compute_eb_t, microwave_upper_factors_np
     from state_prep import Simulator
-    from state_prep.microwaves import build_rotating_frame_shift
+    from state_prep.microwaves import build_rotating_frame_shift, same_carrier
     from state_prep_gpu.slow_hamiltonian import terms_from_centrex_tlf
     path, fields, qn = setup['trajectory'], setup['microwave_fields'], setup['hamiltonian'].QN
     detunings, powers = np.asarray(detunings), np.asarray(powers)
@@ -48,7 +46,7 @@ def prepare_multitone_inputs(setup, detunings, powers, *, steps,
     references = {}
     for j, field in enumerate(fields):
         ref = references.setdefault(field.Je, j)
-        if np.isclose(field.muW_freq, fields[ref].muW_freq):
+        if same_carrier(field.muW_freq, fields[ref].muW_freq):
             if not np.allclose(detunings[:,j], detunings[:,ref]):
                 raise ValueError('Same carrier fields require equal detunings')
         else:

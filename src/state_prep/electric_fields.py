@@ -36,9 +36,8 @@ class ElectricField(StaticField):
         """
         Addition of electric fields.
         """
-        assert (
-            type(other) != ElectricField
-        ), f"Can't add {type(other)} and ElectricField"
+        if not isinstance(other, ElectricField):
+            return NotImplemented
 
         E_R = lambda R: self.E_R(R) + other.E_R(R)
         return ElectricField(E_R)
@@ -55,6 +54,8 @@ class ElectricField(StaticField):
         """
         E_R = lambda R: a * self.E_R(R)
         return ElectricField(E_R)
+
+    __rmul__ = __mul__
 
     def __neg__(self):
         """
@@ -182,17 +183,15 @@ def lens_Ez(x, lens_z0, lens_L):
     E = np.array that only has z-component (in V/cm)
     """
 
-    # Determine radial position and the angle phi in cylindrical coordinates
+    # Determine radial position
     r = np.sqrt(x[0] ** 2 + x[1] ** 2)
 
     # Calculate the value of the electric field
     # Calculate radial scaling
     c2 = 13673437.6
     c4 = 9.4893e09
-    radial_scaling = c2 * r**2 + c4 * r**4
-
-    # Angular function
-    angular = 2 * x[0] * x[1] / (r**2)
+    # (times sin(2 phi) = 2 x y / r^2; the r^2 is cancelled so the axis gives zero)
+    transverse = (c2 + c4 * r**2) * 2 * x[0] * x[1]
 
     # In z the field varies as a Gaussian
     sigma = 12.811614314258744 / 1000
@@ -202,7 +201,7 @@ def lens_Ez(x, lens_z0, lens_L):
         -((x[2] - z2) ** 2) / (2 * sigma**2)
     )
 
-    E_z = radial_scaling * angular * z_function
+    E_z = transverse * z_function
 
     return np.array((0, 0, E_z))
 

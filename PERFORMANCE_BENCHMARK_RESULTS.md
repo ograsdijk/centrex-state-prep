@@ -1,5 +1,13 @@
 # Performance Benchmark Results
 
+## Close carriers on one J transition (2026-12-30)
+
+`run`, the CPU scan and the GPU input helper compared carriers with a relative tolerance of 1e-5, so two tones closer than 133 kHz (J = 0 to 1) or 267 kHz (J = 1 to 2) were treated as one, without a beat or a warning. For one tone described in two rotating frames at 250 V/cm, this changed populations of field-dressed levels by 0.009 for a 10 kHz offset and by 0.41 for 100 kHz. With the comparison fixed both agree to 1e-5. Larger offsets, and detunings passed to the scan, were not affected.
+
+`run` now accepts several carriers on one J transition and matches the scan to 1e-8. Single-carrier results are bit-for-bit unchanged.
+
+In the background-field example, "triplet m" and "triplet p" both picked the same J = 0 eigenstate, because the transverse part of the Earth's field mixes the triplet. Averaging over the four distinct levels instead moves the final populations by up to 0.019. The package now warns about this.
+
 ## Same-J fix, shared scan work and exact reduction (2026-12-30)
 
 Changes on top of `7cd26c3`, centrex-tlf 0.4.1. The same-J error described in the next section is fixed in `run`, the CPU scan and the GPU solvers: each dressed eigenvector keeps only the components in its own J manifold when microwave couplings are rotated. One tone described in two rotating frames 5 MHz apart, at 250 V/cm, now agrees to 1e-4 in population; with the terms kept the difference is 0.16 (`tests/test_same_manifold_couplings.py`). Multitone scans warn when a beat advances more than 2 rad per timestep.

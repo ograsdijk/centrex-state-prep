@@ -145,7 +145,10 @@ def reorder_evecs(
 
     # Phase alignment for continuity
     phases = O[rows, p]
-    V_out *= (phases / np.abs(phases))[np.newaxis, :].conj()
+    magnitude = np.abs(phases)
+    # A vector orthogonal to its reference has no phase to align.
+    alignment = np.divide(phases, magnitude, out=np.ones_like(phases), where=magnitude > 0)
+    V_out *= alignment[np.newaxis, :].conj()
 
     return E_out, V_out
 
@@ -382,6 +385,8 @@ def make_hamiltonian(path, c1=126030.0, c2=17890.0, c3=700.0, c4=-13300.0):
     """
     Generates Hamiltonian based on a pickle file
     """
+    import sympy
+
     with open(path, "rb") as f:
         hamiltonians = pickle.load(f)
 

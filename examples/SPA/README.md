@@ -9,7 +9,7 @@ The simulations in the accepted SPA paper (PRA, 2026) are **not** here. They are
 | Example | What it shows |
 |---|---|
 | `SPA basic idea.ipynb` | **Start here.** Transfer from J = 0 to 2 with two ideal microwave beams |
-| `SPA1 and SPA2 with background fields and RC leakage.ipynb` | Several background fields, including RC tones with their own carriers. Runs on CPU or GPU |
+| `SPA1 and SPA2 with background fields and RC leakage.ipynb` | Several background fields, including RC tones with their own carriers: final populations, their evolution along the path, and a frequency scan. Runs on CPU or GPU |
 | `Experimental verification/SPA - singlet vs triplet, no background.ipynb` and its report | A complete study comparing the hyperfine sublevels. Figures and numbers come from `scripts/make_singlet_triplet_report_figures.py` |
 | `Experimental verification/State evolution for experimental testing of SPA - J = 2.ipynb` | Evolution without microwaves while the electric field ramps down |
 

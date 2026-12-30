@@ -18,9 +18,10 @@ class Trajectory:
         """
         Returns position along trajectory in XYZ coordinates at given time
         """
-        # If t is an array, make sure it's a suitable shape
-        if isinstance(t, np.ndarray):
-            t = t.reshape(1, len(t))
+        # An array of N times gives positions of shape (3, N)
+        if np.ndim(t) > 0:
+            t = np.ravel(t)
+            return np.reshape(self.Rini, (3, 1)) + t * np.reshape(self.Vini, (3, 1))
 
         return self.Rini + t * self.Vini
 
