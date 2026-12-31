@@ -254,6 +254,7 @@ class MicrowaveField:
         R_t: Callable,
         QN: List[centrex_tlf.states.UncoupledBasisState],
         cache: Optional[dict] = None,
+        azimuth: float = 0.0,
     ) -> Callable:
         """
         Returns a function that gives Hamiltonian for the microwave field as a
@@ -262,6 +263,8 @@ class MicrowaveField:
         `cache` is an optional dict in which the field amplitude and polarization
         are kept per sampled time. Pass the same dict when the same times are
         evaluated again; use a new one if the field or trajectory changes.
+
+        `azimuth` gives the Hamiltonian in axes rotated about z by that angle.
         """
         # Find the electric field due to the microwaves as a function of time
         E_mu_t = lambda t: self.intensity.E_R(R_t(t))
@@ -271,6 +274,8 @@ class MicrowaveField:
         p_mu_t = lambda t: self.polarization.p_R(R_t(t), self.intensity, self.muW_freq)
         self.p_t = p_mu_t
         sample = _field_sampler(E_mu_t, p_mu_t, cache)
+        if azimuth:
+            from .field_rotation import rotate_about_z
 
         # Find upper and lower triangular parts of coupling matrices
         Hu_x, Hu_y, Hu_z = tuple([np.triu(H) for H in self.H_list])
@@ -278,6 +283,8 @@ class MicrowaveField:
 
         def H_t(t: float) -> np.ndarray:
             E, p = sample(t)
+            if azimuth:
+                p = rotate_about_z(p, azimuth)
             pd = p.conj()
 
             return (2 * np.pi * XConstants.D_TlF * E / 2) * (

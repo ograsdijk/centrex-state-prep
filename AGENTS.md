@@ -28,6 +28,7 @@ Windows; shell examples below are PowerShell.
 ```powershell
 uv sync                                   # install deps from uv.lock
 uv pip install -e .                       # editable install of the package
+.\.venv\Scripts\python.exe scripts\build_native.py   # optional Rust backend, needs cargo
 .\.venv\Scripts\python.exe <script.py>    # run anything in the venv
 ```
 
@@ -38,7 +39,7 @@ CUDA setup (see `src/state_prep_gpu/README.md`).
 invent `ruff`/`black` invocations.
 
 ```bash
-.\.venv\Scripts\python.exe -m pytest        # 618 tests with a CUDA GPU; run files in parallel
+.\.venv\Scripts\python.exe -m pytest        # 739 tests with a CUDA GPU; run files in parallel
 ```
 
 The suite covers scan agreement (shared-slow versus repeated `run()`), the
@@ -116,7 +117,12 @@ Every benchmark writes JSON with `benchmark`, `generated_at`, `environment`,
   `calculate_microwave_power`, and setters `set_frequency/set_position/set_power`.
 - `intensity_profiles.py` — `GaussianBeam`, `BesselGaussianBeam`,
   `MeasuredBeam`, `BackgroundField`, all implementing `I_R(R)` / `E_R(R)`.
-- `simulator.py` — the engine (~3.7k lines). `Simulator`, `SimulationResult`,
+- `field_rotation.py` — rotates the axes about z when that makes the Hamiltonian real. Used by
+  both scan backends, off with `real_eigh=False`.
+- `rust_backend.py` — prepares the inputs of `backend="rust"` and calls the extension
+  `state_prep._native`. `field_sampling.py` evaluates the built-in beams on arrays for it.
+  The Rust sources are in `native/` (`rust/` holds old untracked spikes).
+- `simulator.py` — the engine (~3.9k lines). `Simulator`, `SimulationResult`,
   `MicrowaveScanResult`, and `limit_blas_threads`. See below.
 - `scans.py` — `scan_grid` builds the `(B, M)` detuning and prefactor arrays,
   including the case where a physically fixed source stays at zero detuning
@@ -187,6 +193,22 @@ final-only or monitor-only storage; benchmark numbers are in
 
 `monitor_states` are mapped to the nearest eigenstate at t=0 (max overlap with
 `V_ini`) and then tracked adiabatically — they are *not* fixed basis states.
+
+### Rust backend
+
+`run_microwave_scan(..., backend="rust")` runs the time loop in `native/src`:
+
+- `lib.rs` checks the inputs and handles chunks of timesteps, `frame.rs` does the work shared
+  by all points, `propagate.rs` the work per point, `eigen.rs` the eigensolvers.
+- A change to the physics of the Python loops must be made there too.
+  `tests/test_rust_backend.py` compares the two and skips without the extension, so rebuild
+  with `scripts/build_native.py` after editing `native/`, with no Python process using it.
+- `build_terms` recognizes customized Hamiltonians by their functions (`standard_field_source`)
+  and falls back to Python with a warning. Comparing values at a few times is only a safeguard:
+  it misses changes that act in between.
+- Results do not depend on the number of threads. Times of closest approach in `label_gaps`
+  can differ from Python where a gap is flat to rounding.
+- `zheevd` comes from `scipy.linalg.cython_lapack`. AVX2 is chosen at run time.
 
 ### `Simulator.run_microwave_scan(...)`
 

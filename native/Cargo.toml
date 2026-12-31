@@ -1,0 +1,23 @@
+[package]
+name = "state_prep_native"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Rust loop for run_microwave_scan(backend=\"rust\")"
+license = "MIT"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+num-complex = "0.4"
+numpy = "0.27"
+pyo3 = { version = "0.27", features = ["extension-module", "abi3-py311"] }
+rayon = "1.8"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

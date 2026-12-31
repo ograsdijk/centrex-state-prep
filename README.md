@@ -143,6 +143,40 @@ result = simulator.run_microwave_scan(
 production-sized scans; see the `run_microwave_scan` docstring for when it helps
 and when it does not.
 
+### Rust backend
+
+`backend="rust"` runs the same scan in compiled code on threads instead of processes:
+
+```python
+result = simulator.run_microwave_scan(..., backend="rust")
+```
+
+Milliseconds per timestep for the whole scan, on a Ryzen 7 9800X3D (8 cores), measured
+with `benchmarks/bench_rust_backend.py` after a warmup:
+
+| Scan | Points | 8 Python workers | 8 Rust threads | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Aligned fields | 100 | 1.473 ± 0.030 | 0.176 ± 0.005 | 8.4x |
+| Aligned cascade | 100 | 1.663 ± 0.043 | 0.209 ± 0.006 | 8.0x |
+| Transverse B | 100 | 2.047 ± 0.109 | 0.929 ± 0.030 | 2.2x |
+| Aligned, 12 settings x 9 velocities | 108 | 1.356 ± 0.040 | 0.104 ± 0.005 | 13.1x |
+| Cascade, 12 x 9 | 108 | 1.485 ± 0.095 | 0.112 ± 0.003 | 13.2x |
+| Transverse B, 12 x 9 | 108 | 1.438 ± 0.108 | 0.379 ± 0.042 | 3.8x |
+| RC leakage example | 132 | 15.827 ± 0.420 | 9.722 ± 0.057 | 1.6x |
+
+The gain is small where one large complex eigensolve per point dominates, because both
+backends call the same LAPACK routine. Final states agree with Python to rounding.
+Python stays the default.
+
+The extension has to be built once, which needs a [Rust compiler](https://rustup.rs):
+
+```bash
+uv run python scripts/build_native.py
+```
+
+Magnus, `block_eigh=False`, `eig_backend="numpy"` and customized Hamiltonians run in Python
+with a `RustBackendWarning`. Set the number of threads with `threads`, not `workers`.
+
 `Simulator.run()` and `run_microwave_scan()` automatically detect exact
 Hamiltonian blocks and diagonalize them independently when the detected split
 is substantial. Scans solve equal-size blocks stacked across scan points and
@@ -172,6 +206,10 @@ Check a new setup against the default
 eigensolver when the Hamiltonian is exactly real: all fields in the x-z plane, all
 in the y-z plane, or circular light. Other setups, and scans with beating tones,
 use the complex solver automatically. Use `real_eigh=False` to always do so.
+
+If the x-y parts of all fields point along one other direction, for example a tilted
+magnetic field with the other fields along z, scans rotate the axes about z for the solve
+and rotate the results back.
 
 For a cascade using distinct microwave carriers, list fields in low-to-high
 rotational order (for example J = 0 -> 1, then J = 1 -> 2). The rotating-frame

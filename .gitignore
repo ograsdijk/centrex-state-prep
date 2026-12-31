@@ -136,3 +136,6 @@ dmypy.json
 rust/
 
 scratch_*.json
+
+# Rust backend build output; the extension itself matches *.pyd and *.so
+native/target/
