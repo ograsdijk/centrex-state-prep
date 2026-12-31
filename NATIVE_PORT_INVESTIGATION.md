@@ -175,6 +175,108 @@ as 54 degrees away. The published chi-squared was rebuilt exactly from the saved
 - New runs: 5 speeds, 2 phases, 3 of 5 RC offsets for SPA1 and 1 of 3 for SPA2, SPA1 references
   with 12,000 instead of 49,000 steps (at 184 m/s), centrex-tlf 0.4.3 instead of 0.2.7, Rust backend.
 
+### Longer Steps For RC Tones
+
+Prototype on 2026-12-31; added to the package later that day, see the end of this section.
+For scans with beating (RC) tones the frozen step can be replaced by a fourth-order Magnus step
+in the beat phase, still with one eigensolve:
+
+- `A` is the Hamiltonian with each beat phase averaged exactly over the step, and
+  `B = (1/dt^2) * integral of (t - t_mid) H(t) dt` over the beat phases. The step is
+  `exp(-i dt (A + i dt [A, B]))`. Slow states and envelopes stay at the midpoint.
+- Averaging alone (without the commutator) is not better than the frozen step for a slow beat.
+- A two-solve commutator-free step is no better than about 2.5x in error, so not worth it.
+
+RC example, full trajectory, one scan point, largest population error over the 16 starting
+states in J = 0, 1, against a two-solve run with 30,000 steps:
+
+| Steps | Frozen, 0.57 MHz beat | New | Frozen, 7.4 MHz beat | New |
+| ---: | ---: | ---: | ---: | ---: |
+| 18,000 | 3.5e-3 | 2.0e-5 | 3.4e-4 | 8.5e-5 |
+| 10,000 | 1.1e-2 | 2.2e-4 | 4.0e-1 | 9.8e-4 |
+| 6,000 | 3.0e-2 | 1.6e-3 | 4.1e-2 | 3.1e-3 |
+
+- 0.57 MHz is the beat of the example itself; 7.4 MHz was set by hand to mimic the paper.
+- Steps saved at equal accuracy (interpolated): about 3.5-5x for the slow beat. For the fast beat
+  about 1.4x against the frozen run with 18,000 steps, which is already past the 2 rad per step
+  where the package warns; about 3.5x if that limit (about 35,000 steps) is respected and an
+  error of 1e-3 is enough. The new step does not blow up when the beat is unresolved.
+- Extra cost: one matrix product, about 0.03 ms against 0.38 ms for a 64-level `zheevd`.
+- No gain for scans without a beat. An envelope slope could be added to `B`; not tested.
+
+Rust time per step with 8 threads, shared work and work per point: RC 0.71 ms + 0.067 ms per
+point, transverse 0.14 + 0.009, aligned 0.04 + 0.001. Shared work dominates below about
+11 points for RC, 16 for transverse and 40 for aligned scans.
+
+More RC cases, same error measure, 300 us around the SPA2 beam (2026-12-31):
+
+| Case | Beats (MHz) | Step (ns) | Frozen | New |
+| --- | --- | ---: | ---: | ---: |
+| RC example, SPA2 -2 MHz, weak tones | 2.57 | 50 / 83 / 149 | 6.1e-3 / 1.6e-2 / 4.8e-2 | 1.6e-4 / 1.9e-3 / 1.7e-2 |
+| RC example, SPA2 +2 MHz, strong tones | -1.43 | 50 / 83 / 149 | 5.2e-3 / 1.4e-2 / 4.6e-2 | 4.3e-5 / 5.0e-4 / 5.3e-3 |
+| RC example, two beating tones, 9x power | 7.4, -1.9 | 50 / 83 / 149 | 3.5e-4 / 1.1e-3 / 0.98 | 3.9e-6 / 1.1e-4 / 5.6e-4 |
+| SPA paper, AP2, first row | -4.62 | 33 / 56 / 100 | 6.4e-3 / 2.1e-2 / 0.16 | 2.1e-5 / 7.4e-5 / 2.0e-3 |
+| SPA paper, AP2, middle row | -6.42 | 33 / 56 / 100 | 5.2e-3 / 1.8e-2 / 0.15 | 1.6e-6 / 1.8e-5 / 2.3e-4 |
+
+- SPA paper first row, full trajectory: 1.8e-2 / 5.8e-2 / 0.49 frozen, 1.8e-4 / 6.1e-4 / 5.9e-3 new.
+- The paper used 15.6 ns steps (97,391). The frozen error there is about 4e-3 when scaled with
+  the step squared; the new step reaches that at about 90 ns, so 5-6x fewer steps.
+- Over all cases about 2.4-6x fewer steps at equal accuracy; never less accurate at equal step.
+- Steps must still line up with the 0.5 us polarization switches: 100 ns gives 5 steps each.
+- AP1 of the paper has no beating tone, so it gains nothing.
+- The largest single error is shown; the effect on averaged curves of the paper was not computed.
+- Convergence without the new step or the two-solve reference (paper first row, full trajectory):
+  the frozen step alone, extrapolated from 33 and 11 ns, is the reference. Errors of the frozen
+  step: 5.9e-2 / 1.8e-2 / 2.0e-3 at 56 / 33 / 11 ns, second order, so 4.0e-3 at 15.6 ns
+  (interpolated). New step: 5.8e-3 / 6.1e-4 / 1.3e-4 at 100 / 56 / 33 ns. Both converge to the same
+  populations within about 1e-4. This tests the time step, not the physics model.
+
+Trial Rust build (separate copy, 2026-12-31). SPA paper AP2, 184 m/s, 13 scan points, 36 starting
+states, full trajectory, 8 threads, one run each. Errors are against the new step with 45,652 steps:
+
+| Step | Steps | Time | Largest population error | Largest error of detected signal |
+| --- | ---: | ---: | ---: | ---: |
+| Frozen, as in the paper | 97,391 | 127.7 s | 4.9e-3 | 6.1e-3 |
+| New | 30,435 | 34.2 s | 3.0e-3 | 5.6e-3 |
+| New | 27,391 | 30.7 s | 6.3e-3 | 9.1e-3 |
+| New | 18,261 | 26.3 s | 2.2e-2 | 3.5e-2 |
+
+- 3.2x fewer steps with slightly smaller errors than the paper's run, at the same cost per step.
+  This replaces the 5-6x estimated above from one scan point and 16 starting states. The times in
+  the table suggest 3.7x, but another program was using the computer: the same trial run took
+  44.5 s later.
+- Time per step is the same within 2% (1.38 and 1.40 ms).
+- The frozen run used the package's unmodified code path, so this also checks the prototype.
+
+The same correction for scans without a beat (prototype, 2026-12-31): the change of the beam
+strength, and in a second version also of the levels and slow states, over a step. One scan point,
+largest population error against the full version at 18,000 steps:
+
+| Setup | Steps | Frozen | Corrected |
+| --- | ---: | ---: | ---: |
+| Aligned | 18,000 / 10,000 / 6,000 | 9.4e-4 / 2.3e-3 / 4.5e-3 | 1.0e-5 / 9.6e-4 / 2.2e-3 |
+| Cascade | 18,000 / 10,000 / 6,000 | 3.5e-6 / 9.0e-5 / 6.7e-4 | 3.5e-6 / 9.0e-5 / 6.7e-4 |
+| Transverse B | 18,000 / 10,000 / 6,000 | 7.8e-4 / 2.0e-3 / 3.7e-3 | 8.5e-6 / 7.9e-4 / 1.9e-3 |
+
+- About 2x smaller errors at the usual 6,000-10,000 steps for two setups, none for the cascade.
+  Not fourth order there; the remaining error was not traced. The reference is uncertain by
+  about 3e-4 for aligned and transverse, from extrapolating the frozen step alone.
+- The commutator is imaginary for a real Hamiltonian, so these scans would lose the faster real
+  eigensolves. Not worth adding.
+
+Added on 2026-12-31 as `propagator="beat_averaged"` to Python and Rust scans and the GPU multitone
+path. The default stays `"frozen"` and gives the same bits as before (RC, cascade, transverse).
+
+- Closed form (`analytic_models.rotating_coupling`): error 5.0e-3 at 8,000 and 3.1e-4 at 16,000
+  steps, fourth order; frozen 0.14 at 16,000.
+- SPA paper AP2 scan, 30,435 steps: GPU (RTX 5070 Ti) and Rust populations agree to 9e-8. Both
+  take about 1.4-1.6 ms per step, with either propagator. Full scan 48 s on the GPU and 43-50 s in
+  Rust with 8 threads, while another program was using the computer.
+- SPA2 with an RC tone 7.4 MHz away: both propagators share errors of 1e-4 to 3e-4 that vary
+  irregularly with the number of steps between 24,000 and 32,000. They do not come from the beat
+  and were not traced. At 80,000 steps the two agree to 1e-5.
+- Not added to `Simulator.run`, and not run on Improv.
+
 ### Velocity Scans And RC Tones
 
 The spike now also covers velocity scans and several carriers on one manifold. Points

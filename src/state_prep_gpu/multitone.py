@@ -12,6 +12,15 @@ from .simulator import (BatchedSimulationOutput, _as_torch_complex, _normalize_d
                         _dt_for_step, _validate_store_every, _new_history, _store_history)
 
 
+def _beat_moments(torch: Any, phase_per_step: Any) -> tuple[Any, Any]:
+    """Tensor version of `state_prep.simulator._beat_moments`."""
+    x = 0.5*phase_per_step
+    small = x.abs() < 1e-2
+    y = torch.where(small, 1., x)
+    return (torch.where(small, 1-x**2/6+x**4/120, torch.sin(y)/y),
+            torch.where(small, x/6-x**3/60+x**5/1680, (torch.sin(y)-y*torch.cos(y))/(2*y**2)))
+
+
 def simulate_batched_multitone_shared_slow(
     *, terms: BatchedSlowHamiltonianTerms, E_t: Any, B_t: Any,
     psi0: Any, dt: Any, H_mu_upper_fields: Any, amp_t: Any,
@@ -29,6 +38,7 @@ def simulate_batched_multitone_shared_slow(
     max_eigh_matrices: int = 256,
     profile_timings: Optional[dict[str, list[float]]] = None,
     profile_step_stride: int = 25,
+    propagator: str = 'frozen',
 ) -> BatchedSimulationOutput:
     """Evolve multitone points sharing one spatial path, with dense eigensolves.
 
@@ -47,6 +57,10 @@ def simulate_batched_multitone_shared_slow(
     because they rotate at the carrier. It is inferred from the frame shifts when
     omitted; pass zeros to keep every element.
 
+    propagator='beat_averaged' integrates the beat phases over each step to
+    fourth order instead of freezing them, with the same number of eigensolves;
+    see `Simulator.run_microwave_scan`. It needs sample_times at step midpoints.
+
     Optional forward velocities scale reference dt and sample_times by
     reference_forward_velocity / speed, preserving the supplied spatial path.
     The caller supplies the correct frame shifts; the function adds no Doppler
@@ -63,6 +77,9 @@ def simulate_batched_multitone_shared_slow(
     covered steps; tracking/update intervals use profile_step_stride.
     """
     torch = get_torch()
+    if propagator not in ('frozen', 'beat_averaged'):
+        raise ValueError("propagator must be 'frozen' or 'beat_averaged'")
+    average_beats = propagator == 'beat_averaged'
     device, dtype = terms.Hff.device, terms.Hff.dtype
     for name, value in (('slow_eigh_chunk_size', slow_eigh_chunk_size),
                         ('rotating_eigh_chunk_size', rotating_eigh_chunk_size),
@@ -121,10 +138,11 @@ def simulate_batched_multitone_shared_slow(
         dt_arr = (dt_arr[:,None] if dt_arr.ndim == 1 else dt_arr) * traversal[None]
     elif reference_forward_velocity is not None:
         raise ValueError('reference_forward_velocity requires forward_velocities')
-    phase_per_step = (frequencies.abs() * (scales != 0)).amax(dim=1) * (
-        dt_arr if dt_arr.ndim == 2 else dt_arr[:,None])
-    from state_prep.simulator import _warn_unresolved_beat
-    _warn_unresolved_beat(float(phase_per_step.max()), T)
+    if not average_beats:
+        phase_per_step = (frequencies.abs() * (scales != 0)).amax(dim=1) * (
+            dt_arr if dt_arr.ndim == 2 else dt_arr[:,None])
+        from state_prep.simulator import _warn_unresolved_beat
+        _warn_unresolved_beat(float(phase_per_step.max()), T)
     manifolds = manifold_labels(torch, manifolds, shifts)
     initial_e = e[0] if E0 is None else torch.as_tensor(E0, device=device)
     initial_b = b[0] if B0 is None else torch.as_tensor(B0, device=device)
@@ -202,12 +220,24 @@ def simulate_batched_multitone_shared_slow(
                 envelope = amp[tile_start:tile_end]
                 envelope = envelope[:,None] if amp.ndim == 2 else envelope[:,point_start:point_end]
                 weights = scales[None,point_start:point_end] * envelope * torch.exp(1j*phase)
+                if average_beats:
+                    steps = dt_arr[tile_start:tile_end]
+                    steps = steps[:,None] if steps.ndim == 1 else steps[:,point_start:point_end]
+                    mean, first = _beat_moments(torch, steps[:,:,None]*frequencies[None,point_start:point_end])
+                    moment = torch.einsum('tbm,tmij->tbij', (1j*first*weights).to(dtype),
+                                          rotated_upper[local:local+width])
+                    moment = moment + moment.mH
+                    weights = mean*weights
                 matrix = torch.einsum('tbm,tmij->tbij', weights.to(dtype),
                                       rotated_upper[local:local+width])
                 matrix = matrix + matrix.mH
                 energies = (slow_values[local:local+width,None]
                             + shifts[point_start:point_end][:,order[local:local+width]].transpose(0,1))
                 matrix[:,:,diagonal,diagonal] += energies[...,:k_n]
+                if average_beats:  # matrix + i dt [matrix, moment]
+                    product = moment @ matrix
+                    matrix += 1j*steps[:,:,None,None] * (product.mH-product)
+                    del moment, product
                 values, vectors = torch.linalg.eigh(matrix.reshape(-1,k_n,k_n))
                 rot_values[:,point_start:point_end,:k_n] = values.reshape(width,-1,k_n)
                 rot_values[:,point_start:point_end,k_n:] = energies[...,k_n:].real

@@ -117,7 +117,7 @@ For CPU multitone scans using `propagator="magnus"`, oscillatory integrals are
 reused across power points with identical detunings, velocities and beat
 frequencies. This changes neither the integrator nor its timestep requirement.
 The default `propagator="frozen"` remains unchanged. The GPU multitone path
-uses frozen propagation at the supplied sample times; changing integrators or
+uses frozen propagation at the supplied sample times unless `propagator="beat_averaged"`; changing integrators or
 step counts still requires an accuracy comparison for the intended scan.
 
 For scans where the trajectory, fields and slow Hamiltonian are shared across
@@ -192,6 +192,18 @@ include them; see `PERFORMANCE_BENCHMARK_RESULTS.md` for the size of the error.
 
 Runs and scans with beating tones raise `UnresolvedBeatWarning` when `N_steps` is too small
 for the frozen propagator to follow the beat.
+
+For such scans, `run_microwave_scan(..., propagator="beat_averaged")` integrates the beat over
+each step instead of freezing it at the midpoint. It needs fewer steps for the same accuracy, at
+the same cost per step:
+
+- It works with `backend="python"` and `"rust"`, and as `propagator="beat_averaged"` in
+  `state_prep_gpu.simulate_batched_multitone_shared_slow`. `Simulator.run` does not have it.
+- The default stays `"frozen"`. Without beating tones both give identical results.
+- The saving depends on the setup: 2.4-6x in the RC cases tested. Start with about a third of the
+  steps and check convergence; there is no warning for too few steps.
+- Steps still have to line up with polarization switches.
+- It requires `time_sampling="mid"` (the default) if tones beat.
 
 `run_microwave_scan(..., coupling_tolerance=1e-8)` is an opt-in approximation
 that restricts each scan point's eigensolve to the slow eigenstates the

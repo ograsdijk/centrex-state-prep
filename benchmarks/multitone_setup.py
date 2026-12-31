@@ -77,7 +77,7 @@ def prepare_multitone_inputs(setup, detunings, powers, *, steps,
 
 def make_multitone_torch_runner(setup, *, n_steps, detunings, intensity_prefactors,
         forward_velocities=None, complex_dtype='complex128', slow_eigh_chunk_size=None,
-        rotating_eigh_chunk_size=8, max_eigh_matrices=256):
+        rotating_eigh_chunk_size=8, max_eigh_matrices=256, propagator='frozen'):
     import torch
     from state_prep_gpu import simulate_batched_multitone_shared_slow
     if not torch.cuda.is_available():
@@ -88,5 +88,6 @@ def make_multitone_torch_runner(setup, *, n_steps, detunings, intensity_prefacto
         return simulate_batched_multitone_shared_slow(**inputs, store_every=store_every,
             profile_timings=profile_timings,
             slow_eigh_chunk_size=128 if slow_eigh_chunk_size is None else slow_eigh_chunk_size,
-            rotating_eigh_chunk_size=rotating_eigh_chunk_size, max_eigh_matrices=max_eigh_matrices)
+            rotating_eigh_chunk_size=rotating_eigh_chunk_size, max_eigh_matrices=max_eigh_matrices,
+            propagator=propagator)
     return run, lambda: torch.cuda.synchronize()

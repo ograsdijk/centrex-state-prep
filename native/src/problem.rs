@@ -51,6 +51,8 @@ pub struct Problem<'a> {
     /// Microwave terms: field and half.
     pub parts: Vec<(usize, Half)>,
     pub any_beat: bool,
+    /// Average the beat phases over each step instead of freezing them at its midpoint.
+    pub average_beats: bool,
     pub manifolds: &'a [i64],
     /// Basis phases that make the Hamiltonian real, if there are any.
     pub phases: Option<&'a [C]>,

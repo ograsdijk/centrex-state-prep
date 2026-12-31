@@ -180,7 +180,7 @@ type Output<'py> = (
 /// label gaps: crossings, smallest gap and its time, smallest crossing gap and its time.
 #[pyfunction]
 #[pyo3(signature = (*, zheevd, threads, tolerance, static_terms, couplings, static_fields,
-    microwaves, times, dt, scales, shifts, time_scales, beating, beats, manifolds, phases,
+    microwaves, times, dt, scales, shifts, time_scales, beating, average_beats, beats, manifolds, phases,
     block_of_state, initial_vectors, initial_levels, group_starts, group_points, progress))]
 #[allow(clippy::too_many_arguments)]
 fn scan<'py>(
@@ -198,6 +198,7 @@ fn scan<'py>(
     shifts: PyReadonlyArrayDyn<'py, f64>,
     time_scales: PyReadonlyArrayDyn<'py, f64>,
     beating: Vec<bool>,
+    average_beats: bool,
     beats: PyReadonlyArrayDyn<'py, f64>,
     manifolds: PyReadonlyArrayDyn<'py, i64>,
     phases: Option<PyReadonlyArrayDyn<'py, C>>,
@@ -280,6 +281,7 @@ fn scan<'py>(
         beats: values("beats", &beats, &[b, m])?,
         parts,
         any_beat: beating.contains(&true),
+        average_beats: average_beats && beating.contains(&true),
         manifolds: values("manifolds", &manifolds, &[n])?,
         phases: phases
             .as_ref()

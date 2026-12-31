@@ -67,7 +67,7 @@ def _zheevd_address() -> int:
 
 def unsupported_option(*, propagator: str, block_eigh: bool, eig_backend: str) -> Optional[str]:
     """The first option that only the Python backend implements, or `None`."""
-    if propagator != "frozen":
+    if propagator not in ("frozen", "beat_averaged"):
         return f"propagator={propagator!r}"
     if not block_eigh:
         return "block_eigh=False"
@@ -216,6 +216,7 @@ def propagate(
     initial_levels: List[int],
     tolerance: float,
     threads: Optional[int],
+    average_beats: bool,
     progress: Optional[Callable[[int], object]],
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Run the time loop. `terms` starts one sample before the first step.
@@ -247,6 +248,7 @@ def propagate(
         shifts=contiguous(shifts, dtype=float),
         time_scales=np.ones(points) if time_scales is None else contiguous(time_scales),
         beating=beating,
+        average_beats=average_beats,
         beats=beats,
         manifolds=contiguous(manifolds, dtype=np.int64),
         phases=None if phases is None else contiguous(phases, dtype=complex),

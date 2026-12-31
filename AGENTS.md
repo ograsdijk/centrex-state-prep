@@ -39,7 +39,7 @@ CUDA setup (see `src/state_prep_gpu/README.md`).
 invent `ruff`/`black` invocations.
 
 ```bash
-.\.venv\Scripts\python.exe -m pytest        # 752 tests with a CUDA GPU; run files in parallel
+.\.venv\Scripts\python.exe -m pytest        # 775 tests with a CUDA GPU; run files in parallel
 ```
 
 The suite covers scan agreement (shared-slow versus repeated `run()`), the
@@ -246,14 +246,20 @@ instead of looping `run()` whenever `H_slow(t)` is identical across points.
 - Velocity scans keep points with identical microwave settings on one worker
   (`_split_for_workers`) and rotate their states together.
 - `UnresolvedBeatWarning`: the beat between tones advances more than 2 rad per
-  timestep, so the frozen propagator cannot follow it. Raise `N_steps`.
+  timestep, so the frozen propagator cannot follow it. Raise `N_steps`, or use
+  `propagator="beat_averaged"`.
+- `propagator="beat_averaged"` (opt-in; Python and Rust scans, GPU multitone path): fourth-order
+  Magnus step in the beat phase, one eigensolve per step. The same formula is written three
+  times and has to stay equal: `_beat_moments` and `_beat_averaged_hamiltonian` in
+  `simulator.py`, `beat_moments` and `add_commutator` in `native/src/propagate.rs`, and
+  `_beat_moments` in `state_prep_gpu/multitone.py`. `tests/test_beat_averaged.py` compares them.
 - `coupling_tolerance` (default `None`, off) restricts each per-point
   rotating-frame solve to the slow eigenstates the microwaves couple
   appreciably: a coupling is dropped when `|C_ij| <= tol * |d_i - d_j|` for
   every scan point, and states left uncoupled only acquire a phase. The slow
   solve stays full size, so this is not a basis truncation. It is approximate
-  (unlike `block_eigh`), works with non-collinear fields, needs
-  `propagator="frozen"`, and also covers the multitone path, where it is the
+  (unlike `block_eigh`), works with non-collinear fields, does not
+  support `propagator="magnus"`, and also covers the multitone path, where it is the
   only way to split the solve once a mixed-polarization tone merges the exact
   blocks. With
   `workers > 1` results agree with serial to the tolerance, not bitwise.

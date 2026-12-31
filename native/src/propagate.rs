@@ -18,6 +18,53 @@ fn turn(row: &mut [C], energy_dt: f64, points: &[i64], states: usize, time_scale
     }
 }
 
+/// Mean and first moment of `exp(i w s)` over a step centred on `s = 0`, for `x = w dt / 2`.
+/// Same as `_beat_moments` in Python; the first moment stands for `i` times the value.
+fn beat_moments(x: f64) -> (f64, f64) {
+    if x.abs() < 1e-2 {
+        let y = x * x;
+        (1.0 - y / 6.0 + y * y / 120.0, x * (1.0 / 6.0 - y / 60.0 + y * y / 1680.0))
+    } else {
+        (x.sin() / x, (x.sin() - x * x.cos()) / (2.0 * x * x))
+    }
+}
+
+/// Turns `h`, averaged over a step of length `dt`, into `h + i dt [h, m]`, where `m`
+/// holds the first moments. See `_beat_averaged_hamiltonian` in Python.
+#[inline(always)]
+fn add_commutator(k: usize, h: &mut [C], m: &[C], product: &mut [C], dt: f64) {
+    product.fill(C::ZERO);
+    for i in 0..k {
+        let row = &mut product[i * k..(i + 1) * k];
+        for l in 0..k {
+            let a = m[i * k + l];
+            // Most of `m` is zero: a tone connects one pair of manifolds.
+            if a != C::ZERO {
+                for (x, y) in row.iter_mut().zip(&h[l * k..(l + 1) * k]) {
+                    *x += a * y;
+                }
+            }
+        }
+    }
+    for i in 0..k {
+        for j in 0..k {
+            h[i * k + j] += C::new(0.0, dt) * (product[j * k + i].conj() - product[i * k + j]);
+        }
+    }
+}
+
+/// Adds the sum of `coefficients` times `parts` to `h`.
+#[inline(always)]
+fn add_parts(h: &mut [C], parts: &[Vec<C>], coefficients: &[C]) {
+    for (part, &c) in parts.iter().zip(coefficients) {
+        if c != C::ZERO {
+            for (h, r) in h.iter_mut().zip(part) {
+                *h += r * c;
+            }
+        }
+    }
+}
+
 multiversion! {
 /// Propagates points that differ only in velocity, so that they share every eigensolve.
 ///
@@ -37,20 +84,30 @@ pub fn propagate(
     let mut x = vec![C::ZERO; n * width];
     let (mut z, mut d, mut e) = (vec![0.0; n * n], vec![0.0; n], vec![0.0; n]);
     let mut h = vec![C::ZERO; n * n];
+    let mut moments = vec![C::ZERO; scales.len()];
+    let size = if p.average_beats { n * n } else { 0 };
+    let (mut m, mut product) = (vec![C::ZERO; size], vec![C::ZERO; size]);
     let mut populated = vec![false; n];
     let row = |i: usize| i * width..(i + 1) * width;
 
     for (s, step) in steps.iter().enumerate() {
         let t = first + s;
         let dt = p.dt[t];
-        for (c, (&scale, &(field, half))) in
-            coefficients.iter_mut().zip(scales.iter().zip(&p.parts))
+        for ((c, moment), (&scale, &(field, half))) in
+            coefficients.iter_mut().zip(&mut moments).zip(scales.iter().zip(&p.parts))
         {
             let phase = p.beats[b * p.m + field] * p.times[t] * p.time_scales[b];
             match half {
                 Half::Both => {}
                 Half::Raising => *c = C::from_polar(scale, phase),
                 Half::Lowering => *c = C::from_polar(scale, -phase),
+            }
+            if p.average_beats && half != Half::Both {
+                let turn = p.beats[b * p.m + field] * dt * p.time_scales[b];
+                let (mean, first) = beat_moments(0.5 * turn);
+                let first = if half == Half::Raising { first } else { -first };
+                *moment = *c * C::new(0.0, first);
+                *c *= mean;
             }
         }
 
@@ -125,15 +182,15 @@ pub fn propagate(
             } else {
                 let h = &mut h[..k * k];
                 h.fill(C::ZERO);
-                for (part, &c) in block.complex.iter().zip(&coefficients) {
-                    if c != C::ZERO {
-                        for (h, r) in h.iter_mut().zip(part) {
-                            *h += r * c;
-                        }
-                    }
-                }
+                add_parts(h, &block.complex, &coefficients);
                 for u in 0..k {
                     h[u * k + u] += diagonal(u);
+                }
+                if p.average_beats {
+                    let m = &mut m[..k * k];
+                    m.fill(C::ZERO);
+                    add_parts(m, &block.complex, &moments);
+                    add_commutator(k, h, m, &mut product[..k * k], dt * p.time_scales[b]);
                 }
                 p.lapack.eigh(k, h, &mut d[..k])?;
                 for v in 0..k {
