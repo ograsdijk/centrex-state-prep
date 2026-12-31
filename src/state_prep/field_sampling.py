@@ -73,7 +73,7 @@ def beam_polarization(
             direction = (
                 polarization.k_vec if polarization.dir_long is None else polarization.dir_long
             )
-            p = p + (polarization.f_long * divergence / (1j * k))[:, None] * direction
+            p = p + (-polarization.f_long * divergence / (1j * k))[:, None] * direction
         return p / np.sqrt(np.sum(np.abs(p) ** 2, axis=1))[:, None]
 
     if _is_builtin(polarization, BeamPolarization, "p_R"):
@@ -91,7 +91,7 @@ def beam_polarization(
         lit = E != 0  # a dark position keeps the main polarization
         k = 2 * np.pi * freq / constants.c
         gradient = _amplitude_gradient(intensity, R[lit])
-        p_long = polarization.f_long * np.sum(p_lab[lit] * gradient, axis=1) / (1j * k * E[lit])
+        p_long = -polarization.f_long * np.sum(p_lab[lit] * gradient, axis=1) / (1j * k * E[lit])
         p[lit] += p_long[:, None] * (polarization.lab_to_solver @ k_vec)
         return p
 

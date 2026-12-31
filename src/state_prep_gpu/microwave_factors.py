@@ -44,8 +44,8 @@ def microwave_base_matrices_np(
         h_sum = np.zeros((n, n), dtype=np.complex128)
         for axis in range(3):
             h_axis = np.asarray(field.H_list[axis], dtype=np.complex128)
-            h_sum += polarization[axis] * np.triu(h_axis)
-            h_sum += np.conj(polarization[axis]) * np.tril(h_axis)
+            h_sum += np.conj(polarization[axis]) * np.triu(h_axis)
+            h_sum += polarization[axis] * np.tril(h_axis)
         h_base[field_idx] = h_sum
     return h_base
 
@@ -80,12 +80,12 @@ def microwave_factors_np(
     """Scalar-envelope factorization of each field, exact at every propagated sample.
 
     `MicrowaveField.get_H_t_func` gives
-    `H(t) = pref E(t) sum_k [p_k(t) triu(H_k) + conj(p_k(t)) tril(H_k)]`.
+    `H(t) = pref E(t) sum_k [conj(p_k(t)) triu(H_k) + p_k(t) tril(H_k)]`.
     A field whose polarization is constant over `t_array[:-1]` keeps a single base
     matrix with envelope `pref E(t)`, identical to `microwave_base_matrices_np` and
     `microwave_amp_t_np`. A field whose polarization varies (switching, position
     dependence) is split into up to six fixed parts, `triu(H_k)` and `tril(H_k)`,
-    with complex envelopes `pref E(t) p_k(t)` and its conjugate. Parts whose matrix or
+    with complex envelopes `pref E(t) conj(p_k(t))` and its conjugate. Parts whose matrix or
     envelope is identically zero are dropped.
 
     Returns `(base, amp, field_index)`: base `(K, n, n)`, amp `(T-1, K)` and the
@@ -106,14 +106,14 @@ def microwave_factors_np(
         if np.abs(pol - pol[0]).max() <= rtol * max(np.abs(pol[0]).max(), 1e-300):
             h_sum = np.zeros((n, n), dtype=np.complex128)
             for axis in range(3):
-                h_sum += pol[0, axis] * np.triu(h_axes[axis])
-                h_sum += np.conj(pol[0, axis]) * np.tril(h_axes[axis])
+                h_sum += np.conj(pol[0, axis]) * np.triu(h_axes[axis])
+                h_sum += pol[0, axis] * np.tril(h_axes[axis])
             bases.append(h_sum)
             amps.append(pref.astype(np.complex128))
             owners.append(field_idx)
             continue
         for axis in range(3):
-            envelope = pref * pol[:, axis]
+            envelope = pref * pol[:, axis].conj()
             for part, env in ((np.triu(h_axes[axis]), envelope), (np.tril(h_axes[axis]), envelope.conj())):
                 if not part.any() or not env.any():
                     continue
@@ -137,9 +137,9 @@ def microwave_upper_factors_np(
     their adjoints, `w U + conj(w) U^H`. Since `tril(H_k) = triu(H_k)^H` for the
     Hermitian coupling matrices, a field is reproduced exactly by:
 
-    - constant polarization: one part `sum_k p_k triu(H_k)` with envelope `pref E(t)`;
+    - constant polarization: one part `sum_k conj(p_k) triu(H_k)` with envelope `pref E(t)`;
     - varying polarization: up to three parts `triu(H_k)` with complex envelopes
-      `pref E(t) p_k(t)`.
+      `pref E(t) conj(p_k(t))`.
 
     Returns `(upper, amp, field_index)`: upper `(K, n, n)`, amp `(T-1, K)` complex
     and the source field of each part, so per-field coupling scales and beat
@@ -159,12 +159,12 @@ def microwave_upper_factors_np(
         if not all(np.allclose(np.tril(h), np.triu(h).conj().T, atol=0, rtol=rtol) for h in h_axes):
             raise ValueError("coupling matrices must be Hermitian for the upper factorization")
         if np.abs(pol - pol[0]).max() <= rtol * max(np.abs(pol[0]).max(), 1e-300):
-            uppers.append(sum(pol[0, axis] * np.triu(h_axes[axis]) for axis in range(3)))
+            uppers.append(sum(np.conj(pol[0, axis]) * np.triu(h_axes[axis]) for axis in range(3)))
             amps.append(pref.astype(np.complex128))
             owners.append(field_idx)
             continue
         for axis in range(3):
-            envelope = pref * pol[:, axis]
+            envelope = pref * pol[:, axis].conj()
             if not h_axes[axis].any() or not envelope.any():
                 continue
             uppers.append(np.triu(h_axes[axis]))

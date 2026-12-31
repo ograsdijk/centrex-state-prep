@@ -136,6 +136,44 @@ repeats after a warmup:
   background with a transverse polarization in another direction than B rules it out.
 - In the package (`bench_rust_backend.py`): 100 points 2.583 to 2.047 (Python) and 1.919 to
   0.929 ms (Rust); velocity scan 1.654 to 1.438 and 0.615 to 0.379 ms.
+- Microwaves tilted along the same line as B are rotated too, since the sign fix below.
+
+### Sign Of The x Part Of The Microwave Couplings
+
+Up to 0.3.0 the x part of the microwave couplings had the opposite sign to y, z and the static
+electric field coupling. A linear polarization (1, 1, 0) acted like (-1, 1, 0) as seen by E and
+B. The matrix element used the wrong index sign for the polarization component. Fixed on
+2026-12-31 in the Python, Rust and GPU code.
+
+- Convention now: the field is `Re(p E exp(-i omega t))`. This keeps circular light in the x-y
+  plane as it was. The component along the beam in `Polarization` and `BeamPolarization` was
+  derived for the other time sign and changed sign accordingly. A polarization with a phase that
+  depends on position must now follow `exp(+i k . R)`.
+- Checks: commutation relations with the angular momentum, comparison with the static coupling,
+  zero divergence of the beam field (`tests/test_microwave_vector.py`; 8 of its 11 tests fail on
+  the old code), and direct integration of x, y and z over the rotor wavefunctions.
+- No effect on scans whose microwaves are all along x, y or z (benchmarks: 0).
+- RC example (background and RC tones tilted, transverse B), 8 points, 20,000 steps, x sign
+  reversed: J populations change by up to 0.12, averaged over the starting states by up to 0.077,
+  single levels by up to 0.24.
+- Not measured: the effect on `BeamPolarization` scans and on the SPB examples.
+
+Final SPA paper fit (S20 best point, parameters not refitted, w fixed). The switched RC J12 tone
+is the only tilted one; its sideways direction is 12 degrees from Earth's field and was treated
+as 54 degrees away. The published chi-squared was rebuilt exactly from the saved samples, and
+(fixed - old) from new runs was added.
+
+| Chi-squared | Published | Fixed |
+| --- | ---: | ---: |
+| SPA1 side | 31.66 | 31.92 |
+| SPA2 | 40.06 | 36.97 |
+| Joint, reduced | 1.176 | 1.129 |
+
+- Averaged curves change by at most 0.021 (RC dip), 0.027 (AP1 scan) and 0.010 (AP2).
+- Joint value for each switching phase alone: 1.123 and 1.177. The improvement is about as
+  large as this scatter. A single speed and phase changes by up to 0.53.
+- New runs: 5 speeds, 2 phases, 3 of 5 RC offsets for SPA1 and 1 of 3 for SPA2, SPA1 references
+  with 12,000 instead of 49,000 steps (at 184 m/s), centrex-tlf 0.4.3 instead of 0.2.7, Rust backend.
 
 ### Velocity Scans And RC Tones
 

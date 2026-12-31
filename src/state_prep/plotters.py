@@ -133,7 +133,10 @@ class CouplingPlotter:
 
             for i, t in enumerate(self.t_array):
                 p_t = self.microwave_field.p_t(t)
-                coupling_matrix = p_t[0] * H_mu_x + p_t[1] * H_mu_y + p_t[2] * H_mu_z
+                coupling_matrix = sum(
+                    np.conj(p) * np.triu(H) + p * np.tril(H)
+                    for p, H in zip(p_t, (H_mu_x, H_mu_y, H_mu_z))
+                )
 
                 couplings[i] = (
                     state_vecs2[i, :].conj().T @ coupling_matrix @ state_vecs1[i, :]

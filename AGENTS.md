@@ -39,7 +39,7 @@ CUDA setup (see `src/state_prep_gpu/README.md`).
 invent `ruff`/`black` invocations.
 
 ```bash
-.\.venv\Scripts\python.exe -m pytest        # 739 tests with a CUDA GPU; run files in parallel
+.\.venv\Scripts\python.exe -m pytest        # 752 tests with a CUDA GPU; run files in parallel
 ```
 
 The suite covers scan agreement (shared-slow versus repeated `run()`), the
@@ -193,6 +193,16 @@ final-only or monitor-only storage; benchmark numbers are in
 
 `monitor_states` are mapped to the nearest eigenstate at t=0 (max overlap with
 `V_ini`) and then tracked adiabatically — they are *not* fixed basis states.
+
+### Microwave polarization convention
+
+The microwave field is `Re(p E exp(-i omega t))` in the axes of the DC fields. `H_list` holds
+the x, y and z couplings of a true vector; the upper triangle (lower J on the left) gets
+`conj(p)` and the lower triangle `p`. This is written out in `MicrowaveField`,
+`state_prep_gpu/microwave_factors.py`, `rust_backend.build_terms` and the plotter, so change them
+together. `tests/test_microwave_vector.py` checks it against angular momentum operators, the
+Stark Hamiltonian and Maxwell's equations. The dipole elements of `centrex_tlf` count y with
+the opposite sign, see `MicrowaveField._matrix_element`.
 
 ### Rust backend
 

@@ -53,7 +53,7 @@ def test_phase_symmetry_and_off_axis_positions():
     assert abs(p(0, 0, 0)) < 1e-9
     # Away from the axis only the gradient along the polarization counts.
     assert abs(p(4.5e-3, 0, 0)) < 1e-9
-    expected = 1j * SIGMA / (2 * SIGMA**2 * k)
+    expected = -1j * SIGMA / (2 * SIGMA**2 * k)
     np.testing.assert_allclose([p(0, 0, SIGMA), p(0, 0, -SIGMA), p(4.5e-3, 0, SIGMA)],
                                [expected, -expected, expected], rtol=1e-4)
 

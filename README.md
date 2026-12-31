@@ -219,6 +219,22 @@ same J transition, such as an RC tone next to SPA2, beat with each other: pass
 `allow_multitone_same_manifold=True` to `run` or `run_microwave_scan` to include them.
 Carriers more than 1 mHz apart count as distinct.
 
+## Microwave polarization
+
+The polarization `p` is in the same axes as the DC fields, and the microwave field is
+`Re(p E exp(-i omega t))`:
+
+- `(1, i, 0)` raises mF by one when J goes up, `(1, -i, 0)` lowers it.
+- A wave travelling along `k` has the phase `exp(+i k . R)`. Only a `p` that depends on
+  position in this way is affected by the choice.
+- `centrex_tlf` writes the field as `exp(+i omega t)`. Take the complex conjugate of a circular
+  polarization when moving it between the packages. Linear polarizations are the same in both.
+
+Up to version 0.3.0 the x component of the microwave field had the wrong sign relative to y, z
+and the DC fields. Polarizations along x, y or z alone and circular light in the x-y plane were
+not affected. Tilted linear polarizations acted as their mirror image: `(1, 1, 0)` as
+`(-1, 1, 0)`. Results with tilted RC tones or backgrounds from before are therefore different.
+
 ## Field component along a microwave beam
 
 A beam polarized along z gets weaker towards its edges, so it also has a field component

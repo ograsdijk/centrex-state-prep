@@ -81,7 +81,7 @@ class ScanTerms:
     """The Hamiltonian as constant matrices times sampled fields."""
 
     static_terms: np.ndarray  # (7, n, n), rad/s per field unit
-    couplings: np.ndarray  # (M, 6, n, n), raising x, y, z then lowering x, y, z
+    couplings: np.ndarray  # (M, 6, n, n), upper then lower triangle of x, y, z
     static_fields: np.ndarray  # (T + 1, 6), first at the start of the trajectory
     microwaves: np.ndarray  # (T + 1, M, 4), amplitude and polarization
 
@@ -91,8 +91,8 @@ class ScanTerms:
         )
 
     def microwave_hamiltonian(self, i: int, field: int) -> np.ndarray:
-        amplitude, *p = self.microwaves[i, field]
-        return amplitude * np.tensordot([*p, *np.conj(p)], self.couplings[field], 1)
+        amplitude, *p_conj = self.microwaves[i, field]
+        return amplitude * np.tensordot([*p_conj, *np.conj(p_conj)], self.couplings[field], 1)
 
     def rotated(self, angle: float) -> "ScanTerms":
         """The same terms in axes rotated about z; see `field_rotation`."""
@@ -160,6 +160,8 @@ def build_terms(
         ),
         microwaves=sample_microwaves(fields, simulator.trajectory.R_t(times).T),
     )
+    # The upper triangle contains the conjugate polarization; see `MicrowaveField`.
+    terms.microwaves[..., 1:] = np.conj(terms.microwaves[..., 1:])
     if not (np.isfinite(terms.static_fields).all() and np.isfinite(terms.microwaves).all()):
         raise ValueError("the sampled fields contain values that are not finite")
 

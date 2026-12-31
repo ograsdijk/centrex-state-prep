@@ -60,6 +60,9 @@ SETUPS = {
     "opposite sides of one line": dict(
         B=along(TILT, 0.3, 0.01), E_transverse=2.0, E_angle=TILT + np.pi
     ),
+    "B and microwaves along one line": dict(
+        B=along(TILT, 0.3, 0.01), polarization=along(TILT, 0.4, 0.9)
+    ),
 }
 NOT_ROTATED = {
     "microwaves in another direction": dict(polarization=(0.4, 0.0, 0.9)),
