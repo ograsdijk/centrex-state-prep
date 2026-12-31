@@ -299,6 +299,40 @@ class MicrowaveField:
 
         return H_t
 
+    def get_resonant_t_func(
+        self,
+        R_t: Callable,
+        cache: Optional[dict] = None,
+        azimuth: float = 0.0,
+    ) -> Callable:
+        """
+        Returns the part of the field Hamiltonian that oscillates as exp(+i omega t).
+
+        It has the conjugate polarization in both triangles, so it is not Hermitian for
+        a complex polarization; its adjoint is the exp(-i omega t) part. Between bare
+        states only the upper triangle is near resonance, as in `get_H_t_func`. States
+        that the DC field mixes also need the lower triangle: a small admixture of the
+        higher J in the lower state, and of the lower J in the higher state, is driven
+        at the same frequency. `cache` and `azimuth` are as in `get_H_t_func`.
+        """
+        E_mu_t = lambda t: self.intensity.E_R(R_t(t))
+        p_mu_t = lambda t: self.polarization.p_R(R_t(t), self.intensity, self.muW_freq)
+        sample = _field_sampler(E_mu_t, p_mu_t, cache)
+        H_x, H_y, H_z = self.H_list
+        if azimuth:
+            from .field_rotation import rotate_about_z
+
+        def H_t(t: float) -> np.ndarray:
+            E, p = sample(t)
+            if azimuth:
+                p = rotate_about_z(p, azimuth)
+            pd = p.conj()
+            return (2 * np.pi * XConstants.D_TlF * E / 2) * (
+                pd[0] * H_x + pd[1] * H_y + pd[2] * H_z
+            )
+
+        return H_t
+
     def get_H_t_components_func(
         self,
         R_t: Callable,

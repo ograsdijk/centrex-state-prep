@@ -61,6 +61,7 @@ class FieldRotation:
     phases: np.ndarray
     H_slow_t: Callable[[float], np.ndarray]
     muw_hams: List[Callable[[float], np.ndarray]]
+    resonant_hams: List[Callable[[float], np.ndarray]]
 
     def restore(self, vectors: np.ndarray, axis: int) -> np.ndarray:
         """Vectors in the original axes, with the basis states along `axis`."""
@@ -147,6 +148,10 @@ def find_field_rotation(
         field.get_H_t_func(R_t, hamiltonian.QN, cache=cache, azimuth=angle)
         for field, cache in zip(fields, caches)
     ]
+    resonant = [
+        field.get_resonant_t_func(R_t, cache=cache, azimuth=angle)
+        for field, cache in zip(fields, caches)
+    ]
     phases = np.exp(1j * angle * mF)
     for original, rotated in zip(
         [H_slow_t, *muw_hams], [rotated_slow, *rotated_microwaves]
@@ -155,4 +160,4 @@ def find_field_rotation(
             expected = phases[:, None] * original(t) * phases.conj()
             if np.abs(rotated(t) - expected).max() > 1e-12 * np.abs(expected).max():
                 return None
-    return FieldRotation(angle, phases, rotated_slow, rotated_microwaves)
+    return FieldRotation(angle, phases, rotated_slow, rotated_microwaves, resonant)

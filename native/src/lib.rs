@@ -14,7 +14,7 @@ mod propagate;
 mod simd;
 
 use eigen::Lapack;
-use frame::{link, slow_eigenstates, step, Link, Slow, Step};
+use frame::{link, slow_eigenstates, step, within_manifolds, Link, Slow, Step};
 use num_complex::Complex64 as C;
 use numpy::{
     Element, IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods, PyReadonlyArrayDyn,
@@ -125,10 +125,20 @@ fn prepare_steps(
             link(n, old, &slow[q].vectors)
         })
         .collect();
+    let manifolds = |labels: &[usize]| labels.iter().map(|&l| p.manifolds[l]).collect::<Vec<_>>();
+    let mut start = vec![0; n];
+    for (l, &c) in tracking.columns.iter().enumerate() {
+        start[c] = l;
+    }
     let labels: Vec<Vec<usize>> = links
         .iter()
         .enumerate()
         .map(|(q, link)| tracking.advance(link, &slow[q].energies, p.times[t0 + q]))
+        .collect();
+    // Manifold of each slow level, from the step before the first one.
+    let of_level: Vec<Vec<i64>> = std::iter::once(&start)
+        .chain(&labels)
+        .map(|labels| manifolds(labels))
         .collect();
     let steps = links
         .into_par_iter()
@@ -136,9 +146,12 @@ fn prepare_steps(
         .enumerate()
         .map_init(
             || (vec![C::ZERO; n * n], vec![C::ZERO; n]),
-            |(h, y), (q, (link, labels))| step(p, t0 + q, &slow[q], link.change, labels, h, y),
+            |(h, y), (q, (link, labels))| {
+                let change = within_manifolds(link.change, &of_level[q + 1], &of_level[q])?;
+                Ok(step(p, t0 + q, &slow[q], change, labels, h, y))
+            },
         )
-        .collect();
+        .collect::<Result<_, String>>()?;
     Ok((steps, slow.pop().expect("at least one step").vectors))
 }
 
@@ -180,8 +193,8 @@ type Output<'py> = (
 /// label gaps: crossings, smallest gap and its time, smallest crossing gap and its time.
 #[pyfunction]
 #[pyo3(signature = (*, zheevd, threads, tolerance, static_terms, couplings, static_fields,
-    microwaves, times, dt, scales, shifts, time_scales, beating, average_beats, beats, manifolds, phases,
-    block_of_state, initial_vectors, initial_levels, group_starts, group_points, progress))]
+    microwaves, times, dt, scales, shifts, time_scales, beating, average_beats, beats, manifolds,
+    pairs, phases, block_of_state, initial_vectors, initial_levels, group_starts, group_points, progress))]
 #[allow(clippy::too_many_arguments)]
 fn scan<'py>(
     py: Python<'py>,
@@ -201,6 +214,7 @@ fn scan<'py>(
     average_beats: bool,
     beats: PyReadonlyArrayDyn<'py, f64>,
     manifolds: PyReadonlyArrayDyn<'py, i64>,
+    pairs: Vec<(i64, i64)>,
     phases: Option<PyReadonlyArrayDyn<'py, C>>,
     block_of_state: Vec<usize>,
     initial_vectors: PyReadonlyArrayDyn<'py, C>,
@@ -214,6 +228,9 @@ fn scan<'py>(
     let invalid = |message: &str| Err(PyValueError::new_err(message.to_string()));
     if n < 2 || n > u16::MAX as usize || m == 0 || t == 0 || b == 0 || s == 0 || threads == 0 {
         return invalid("empty or oversized scan input");
+    }
+    if pairs.len() != m {
+        return invalid("pairs must have one entry for each field");
     }
     if initial_levels.iter().any(|&k| k >= n) || block_of_state.iter().any(|&k| k >= n) {
         return invalid("level index out of range");
@@ -283,6 +300,7 @@ fn scan<'py>(
         any_beat: beating.contains(&true),
         average_beats: average_beats && beating.contains(&true),
         manifolds: values("manifolds", &manifolds, &[n])?,
+        pairs,
         phases: phases
             .as_ref()
             .map(|g| values("phases", g, &[n]))

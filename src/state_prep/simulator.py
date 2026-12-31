@@ -15,7 +15,7 @@ from threadpoolctl import threadpool_limits
 from tqdm import tqdm
 
 from .electric_fields import ElectricField
-from .field_rotation import FieldRotation, find_field_rotation
+from .field_rotation import FieldRotation, find_field_rotation, uses_standard_couplings
 from .hamiltonians import Hamiltonian
 from .magnetic_fields import MagneticField
 from .microwaves import (
@@ -492,7 +492,8 @@ def _rotating_frame_basis(
     shifts, so the result depends on the choice of frame. They are removed by
     keeping, in each eigenvector, only the components in its own manifold: a
     coupling between bare manifolds `a` and `b` then only connects dressed
-    manifolds `a` and `b`.
+    manifolds `a` and `b`. That also leaves out a small resonant part, so loops
+    that know the fields use `_Drive` for the couplings.
 
     Eigenvectors are assigned to manifolds by tracking them from the start of the
     trajectory, so levels of different `J` may cross in energy. The second return
@@ -505,6 +506,106 @@ def _rotating_frame_basis(
     columns = manifolds[order]
     crossed = not np.array_equal(columns, manifolds)
     return V * (manifolds[:, None] == columns), order if crossed else None
+
+
+@dataclass(frozen=True)
+class _Drive:
+    """A microwave field as the propagation loops use it between dressed states."""
+
+    resonant_t: Callable[[float], np.ndarray]  # see `MicrowaveField.get_resonant_t_func`
+    Jg: int
+    Je: int
+
+    def coupling(self, t: float, V: np.ndarray, columns: np.ndarray) -> np.ndarray:
+        """Raising half `<lower|H|higher>` of the coupling between slow eigenstates.
+
+        `columns` is the `J` manifold of each eigenvector. Only elements between the
+        field's own two manifolds are near resonance; the DC field also creates others,
+        which oscillate at about the carrier (see `_rotating_frame_basis`). The elements
+        that are kept use the complete eigenvectors.
+        """
+        lower, higher = np.flatnonzero(columns == self.Jg), np.flatnonzero(columns == self.Je)
+        coupling = np.zeros(V.shape, dtype=np.complex128)
+        coupling[lower[:, None], higher] = (
+            V[:, lower].conj().T @ self.resonant_t(t) @ V[:, higher]
+        )
+        return coupling
+
+
+def _make_drives(
+    fields: Sequence, resonant_hams: Sequence[Callable[[float], np.ndarray]]
+) -> List[_Drive]:
+    return [_Drive(H_t, int(f.Jg), int(f.Je)) for f, H_t in zip(fields, resonant_hams)]
+
+
+def _resonant_hams(
+    fields: Sequence, R_t: Callable, muw_hams: Sequence[Callable], caches: Sequence[dict]
+) -> List[Callable[[float], np.ndarray]]:
+    """`get_resonant_t_func` of each field, or the given Hamiltonian if it is customized."""
+    return [
+        field.get_resonant_t_func(R_t, cache=cache) if uses_standard_couplings(field) else H_t
+        for field, H_t, cache in zip(fields, muw_hams, caches)
+    ]
+
+
+def _respects_blocks(
+    matrices: Sequence[Callable[[float], np.ndarray]],
+    blocks: Optional[List[np.ndarray]],
+    times: Sequence[float],
+) -> bool:
+    if blocks is None:
+        return True
+    labels = np.empty(sum(len(block) for block in blocks), dtype=np.int64)
+    for number, block in enumerate(blocks):
+        labels[block] = number
+    apart = labels[:, None] != labels
+    return not any(np.any(matrix(t)[apart]) for matrix in matrices for t in times)
+
+
+def _level_manifolds(
+    tracked_energies: np.ndarray, manifolds: Optional[np.ndarray]
+) -> Optional[np.ndarray]:
+    """`J` manifold of each slow eigenvector, in energy order, from its tracked label."""
+    if manifolds is None:
+        return None
+    return manifolds[np.argsort(tracked_energies, kind="stable")]
+
+
+def _basis_change(
+    V: np.ndarray,
+    columns: Optional[np.ndarray],
+    V_old: np.ndarray,
+    columns_old: Optional[np.ndarray],
+) -> np.ndarray:
+    """Change of basis `<new|old>` between the slow eigenstates of two steps.
+
+    The states are propagated in a frame that rotates with the microwaves. While the
+    DC field changes, the eigenstates of one `J` pick up small components along those
+    of another. In that frame such a link rotates at the carrier frequency and averages
+    out. Applied once per step without that rotation it would act as a constant
+    resonant drive, even with the microwaves off. So only elements within one manifold
+    are kept, and the result is made unitary again. `columns` are the manifolds of the
+    eigenvectors; `None` keeps every element.
+    """
+    change = V.conj().T @ V_old
+    if columns is None or columns_old is None:
+        return change
+    within = columns[:, None] == columns_old
+    change *= within
+    n = len(change)
+    for _ in range(8):
+        gram = change.conj().T @ change
+        gram.flat[:: n + 1] -= 1
+        error = np.abs(gram).max()
+        if error < 1e-15:
+            return change
+        if error > 0.5:
+            break
+        change = change - 0.5 * (change @ gram)  # error -> about error**2
+        if error < 1e-8:
+            return change
+    left, _, right = np.linalg.svd(change)
+    return (left @ right) * within
 
 
 class UnresolvedBeatWarning(UserWarning):
@@ -1995,6 +2096,17 @@ class Simulator:
             reference: dict = {}
             static_hams = []
             beating = []
+            drives = []
+            resonant = _resonant_hams(
+                self.microwave_fields, self.trajectory.R_t, muw_hams, field_caches
+            )
+            for field, drive in zip(
+                self.microwave_fields, _make_drives(self.microwave_fields, resonant)
+            ):
+                carrier = reference.setdefault(field.Je, field.muW_freq)
+                same = same_carrier(field.muW_freq, carrier)
+                offset = 0.0 if same else float(field.muW_freq) - float(carrier)
+                drives.append((drive, 2 * np.pi * offset))
             for field, H_field_t, cache in zip(
                 self.microwave_fields, muw_hams, field_caches
             ):
@@ -2035,6 +2147,10 @@ class Simulator:
             if block_eigh
             else None
         )
+        if muw_hams is not None and not _respects_blocks(
+            resonant, eigen_blocks, _probe_times(t_array, time_sampling)
+        ):
+            eigen_blocks = None
 
         # Indices to store output (downsampled)
         save_idx = np.arange(0, N_steps, store_every, dtype=int)
@@ -2088,6 +2204,7 @@ class Simulator:
                     D_mu,
                     t_array,
                     save_idx,
+                    drives=drives,
                     store_psis=store_psis,
                     store_energies=store_energies,
                     store_probabilities=store_probabilities,
@@ -2606,6 +2723,12 @@ class Simulator:
             if block_eigh and rust_terms is None
             else None
         )
+        resonant_hams = _resonant_hams(
+            self.microwave_fields, self.trajectory.R_t, muw_hams, field_caches
+        )
+        probe_times = _probe_times(t_array, time_sampling)
+        if not _respects_blocks(resonant_hams, eigen_blocks, probe_times):
+            eigen_blocks = None
 
         # Zero separates only states that no microwave field couples at all, such as
         # every J manifold outside the driven transitions. That is exact, unlike a
@@ -2647,20 +2770,25 @@ class Simulator:
         rotation: Optional[FieldRotation] = None
         if real_eigh and frozen and not multitone_jes:
             real_phases = _find_real_phases(
-                [H_t, *muw_hams], t_array, time_sampling, self.hamiltonian.QN
+                [H_t, *muw_hams, *resonant_hams], t_array, time_sampling, self.hamiltonian.QN
             )
             if real_phases is None:
                 rotation = find_field_rotation(
-                    self, H_t, muw_hams, _probe_times(t_array, time_sampling), field_caches
+                    self, H_t, muw_hams, probe_times, field_caches
                 )
             if rotation is not None:
                 H_t, muw_hams = rotation.H_slow_t, rotation.muw_hams
+                resonant_hams = rotation.resonant_hams
                 real_phases = _find_real_phases(
-                    [H_t, *muw_hams], t_array, time_sampling, self.hamiltonian.QN
+                    [H_t, *muw_hams, *resonant_hams],
+                    t_array,
+                    time_sampling,
+                    self.hamiltonian.QN,
                 )
                 if rust_terms is not None:
                     rust_terms = rust_terms.rotated(rotation.angle)
 
+        drives = _make_drives(self.microwave_fields, resonant_hams)
         if rust_terms is not None:
             (
                 psis_final,
@@ -2718,6 +2846,7 @@ class Simulator:
                     time_sampling=time_sampling,
                     propagator=propagator,
                     eigen_blocks=eigen_blocks,
+                    drives=drives,
                     # Passed only when set; see the single-tone call below.
                     **(
                         {}
@@ -2748,6 +2877,7 @@ class Simulator:
                     time_sampling=time_sampling,
                     propagator="frozen" if frozen else propagator,
                     eigen_blocks=eigen_blocks,
+                    drives=drives,
                     # Passed only when set, so benchmark copies of this loop
                     # that predate the option keep working.
                     **(
@@ -2963,6 +3093,7 @@ class Simulator:
                     time_scales=time_scales,
                     beat_fields=beat_fields,
                     manifolds=manifolds,
+                    pairs=[(field.Jg, field.Je) for field in self.microwave_fields],
                     phases=real_phases,
                     blocks=blocks,
                     initial_vectors=V_solver,
@@ -3006,8 +3137,12 @@ class Simulator:
         coupling_tolerance: Optional[float] = None,
         real_phases: Optional[np.ndarray] = None,
         rotation: Optional[FieldRotation] = None,
+        drives: Optional[List[_Drive]] = None,
     ):
         """Batched microwave evolution with shared slow diagonalization.
+
+        `drives` describes the microwave fields between dressed states. Without it the
+        couplings come from `muw_hams`, for synthetic Hamiltonians.
 
         This is a CPU-only batched variant of `_time_evolve_mu` where H_slow(t)
         is identical across the batch and is diagonalized only once per timestep.
@@ -3086,6 +3221,8 @@ class Simulator:
         psis_batch = np.repeat(self.psis[None, :, :], batch, axis=0)
         if rotation is not None:
             psis_batch *= rotation.phases
+        psis_slow = psis_batch @ V_ref.conj()
+        V_old, columns_old = V_ref, manifolds
 
         last_evecs = V_ref
         sample_offset = _sample_offset(time_sampling)
@@ -3119,9 +3256,14 @@ class Simulator:
 
             # Pre-rotate each microwave field into the slow-eigenbasis (shared across batch)
             V_mu, order = _rotating_frame_basis(V, Es, manifolds)
+            columns = _level_manifolds(Es, manifolds)
             shifts = D_mu_diag_batch if order is None else D_mu_diag_batch[:, order]
-            Vh = V_mu.conj().T
-            H_mu_rot = [Vh @ H_mu_t(t_sample) @ V_mu for H_mu_t in muw_hams]
+            if drives is None or columns is None:
+                Vh = V_mu.conj().T
+                H_mu_rot = [Vh @ H_mu_t(t_sample) @ V_mu for H_mu_t in muw_hams]
+            else:
+                H_mu_rot = [drive.coupling(t_sample, V, columns) for drive in drives]
+                H_mu_rot = [raising + raising.conj().T for raising in H_mu_rot]
             # Checked every step, exactly, so a field that is complex only for
             # part of the trajectory is solved as complex there.
             real = real_phases is not None and not any(
@@ -3130,10 +3272,10 @@ class Simulator:
 
             # The per-point propagator is U = A diag(ph) A^dagger with A = V @ V_rot,
             # which factors as V (V_rot diag(ph) V_rot^dagger) V^dagger. V is shared
-            # across the batch, so rotate into the slow eigenbasis once here rather
-            # than forming A (an n^3 matmul) for every scan point. Exact, not an
-            # approximation.
-            psis_slow = psis_batch @ V.conj()
+            # across the batch, so the states stay in the slow eigenbasis and move
+            # from the previous one to this one once per step.
+            psis_slow = psis_slow @ _basis_change(V, columns, V_old, columns_old).T
+            V_old, columns_old = V, columns
 
             rotating_blocks = (
                 _indices_for_block_labels(slow_labels)
@@ -3181,7 +3323,6 @@ class Simulator:
                     None if time_scales is None else solve_groups,
                     real=real,
                 )
-                psis_batch = psis_slow @ V.T
                 V_ref = evecs
                 continue
 
@@ -3235,11 +3376,11 @@ class Simulator:
                 tmp2 *= np.exp(-1j * D_rot * (dt * velocity_scales[members])[:, None])[:, None]
                 psis_slow[members] = (tmp2.reshape(-1, n) @ V_rot.T).reshape(states.shape)
 
-            # Rotate back out of the slow eigenbasis, once for the whole batch
-            psis_batch = psis_slow @ V.T
-
             # Update reference for eigenvector tracking (shared)
             V_ref = evecs
+
+        # Rotate back out of the slow eigenbasis.
+        psis_batch = psis_slow @ V_old.T
 
         if rotation is not None:
             psis_batch = rotation.restore(psis_batch, axis=-1)
@@ -3278,8 +3419,12 @@ class Simulator:
         eigen_blocks: Optional[List[np.ndarray]] = None,
         time_scales: Optional[np.ndarray] = None,
         coupling_tolerance: Optional[float] = None,
+        drives: Optional[List[_Drive]] = None,
     ):
-        """Batched shared-slow evolution with beat phases for same-manifold tones."""
+        """Batched shared-slow evolution with beat phases for same-manifold tones.
+
+        `drives` is as in `_time_evolve_mu_batched_shared_slow`.
+        """
         if coupling_tolerance is not None and propagator == "magnus":
             raise ValueError("coupling_tolerance requires propagator='frozen' or 'beat_averaged'")
         # `"frozen"` freezes `H` at the sample point and exponentiates that
@@ -3347,7 +3492,8 @@ class Simulator:
         manifolds = _manifold_labels(self.hamiltonian.QN)
         _warn_mixed_start(V_ref, manifolds)
         self.init_state_vecs(H_tini, V_0=V_ref)
-        psis_batch = np.repeat(self.psis[None, :, :], batch, axis=0)
+        psis_slow = np.repeat((self.psis @ V_ref.conj())[None, :, :], batch, axis=0)
+        V_old, columns_old = V_ref, manifolds
 
         last_evecs = V_ref
         sample_offset = _sample_offset(time_sampling)
@@ -3380,14 +3526,19 @@ class Simulator:
             gap_tracker.update(Es, t_sample)
 
             V_mu, order = _rotating_frame_basis(V, Es, manifolds)
+            columns = _level_manifolds(Es, manifolds)
             shifts = D_mu_diag_batch if order is None else D_mu_diag_batch[:, order]
-            Vh = V_mu.conj().T
-            upper_rot: list[np.ndarray] = []
-            lower_rot: list[np.ndarray] = []
-            for component_t in component_hams:
-                upper, lower = component_t(t_sample)
-                upper_rot.append(Vh @ upper @ V_mu)
-                lower_rot.append(Vh @ lower @ V_mu)
+            if drives is None or columns is None:
+                Vh = V_mu.conj().T
+                upper_rot: list[np.ndarray] = []
+                lower_rot: list[np.ndarray] = []
+                for component_t in component_hams:
+                    upper, lower = component_t(t_sample)
+                    upper_rot.append(Vh @ upper @ V_mu)
+                    lower_rot.append(Vh @ lower @ V_mu)
+            else:
+                upper_rot = [drive.coupling(t_sample, V, columns) for drive in drives]
+                lower_rot = [raising.conj().T for raising in upper_rot]
 
             beat_phases = [
                 (field_idx, np.exp(1j * delta_omega * t_sample * velocity_scales))
@@ -3407,7 +3558,8 @@ class Simulator:
             # The beat phases change the contents of H_rot but not its basis: the
             # component matrices are already rotated by Vh ... V, so V still
             # factors out of the propagator and can be applied once per timestep.
-            psis_slow = psis_batch @ V.conj()
+            psis_slow = psis_slow @ _basis_change(V, columns, V_old, columns_old).T
+            V_old, columns_old = V, columns
 
             rotating_blocks = (
                 _indices_for_block_labels(slow_labels)
@@ -3459,7 +3611,6 @@ class Simulator:
                     psis_slow, *coupled, D + shifts, terms, dt * velocity_scales,
                     moments=moments,
                 )
-                psis_batch = psis_slow @ V.T
                 V_ref = evecs
                 continue
 
@@ -3550,9 +3701,9 @@ class Simulator:
                 tmp2 *= phases_rot[np.newaxis, :]
                 psis_slow[b] = tmp2 @ V_rot.T
 
-            psis_batch = psis_slow @ V.T
-
             V_ref = evecs
+
+        psis_batch = psis_slow @ V_old.T
 
         probabilities_final = None
         if store_final_probabilities:
@@ -3736,10 +3887,13 @@ class Simulator:
         eig_backend: str,
         time_sampling: str = "mid",
         eigen_blocks: Optional[List[np.ndarray]] = None,
+        drives: Optional[List[tuple[_Drive, float]]] = None,
     ):
         """
         Time evolves the system using the Hamiltonian function H_t
-        over the time period in t_array.
+        over the time period in t_array. `drives` lists each microwave field with the
+        angular frequency at which it beats against the frame; without it the
+        couplings come from `H_mu_t`.
         """
         if save_idx is None:
             save_idx = np.arange(len(t_array), dtype=int)
@@ -3773,6 +3927,8 @@ class Simulator:
         manifolds = _manifold_labels(self.hamiltonian.QN)
         _warn_mixed_start(V_ref, manifolds)
         self.init_state_vecs(H_tini, V_0=V_ref)
+        psis_slow = self.psis @ V_ref.conj()
+        V_old, columns_old = V_ref, manifolds
 
         # Initialize containers to store results (possibly downsampled)
         psis_t, energies, probabilities = self._init_results_containers(
@@ -3808,7 +3964,6 @@ class Simulator:
 
             # Calculate Hamiltonians
             H_slow_i = H_slow_t(t_sample)
-            H_mu_i = H_mu_t(t_sample)
 
             # Diagonalize slow Hamiltonian and transfer to basis where it is
             # diagonal
@@ -3839,7 +3994,16 @@ class Simulator:
             # Since V diagonalizes H_slow_i, we have V^H H_slow_i V = diag(D),
             # so we only need to rotate the microwave part.
             V_mu, order = _rotating_frame_basis(V, Es, manifolds)
-            H_rot = V_mu.conj().T @ H_mu_i @ V_mu
+            columns = _level_manifolds(Es, manifolds)
+            if drives is None or columns is None:
+                H_rot = V_mu.conj().T @ H_mu_t(t_sample) @ V_mu
+            else:
+                H_rot = np.zeros_like(V)
+                for drive, delta_omega in drives:
+                    raising = drive.coupling(t_sample, V, columns)
+                    if delta_omega:
+                        raising *= np.exp(1j * delta_omega * t_sample)
+                    H_rot += raising + raising.conj().T
             H_rot = H_rot + (D_mu if order is None else D_mu[np.ix_(order, order)])
             H_rot[np.diag_indices_from(H_rot)] += D
 
@@ -3857,15 +4021,13 @@ class Simulator:
             else:
                 raise ValueError("Unknown eig_backend. Expected 'zheevd' or 'numpy'.")
 
-            # Compute the propagator
-            # Combine the unitary matrices
-            A = V @ V_rot
-
-            # Apply propagator without forming U_dt (same trick as above)
-            phases_rot = np.exp(-1j * D_rot * dt)
-            tmp = self.psis @ A.conj()
-            tmp *= phases_rot[np.newaxis, :]
-            self.psis = tmp @ A.T
+            # Apply the propagator in the slow eigenbasis, without forming U_dt
+            psis_slow = psis_slow @ _basis_change(V, columns, V_old, columns_old).T
+            V_old, columns_old = V, columns
+            tmp = psis_slow @ V_rot.conj()
+            tmp *= np.exp(-1j * D_rot * dt)[np.newaxis, :]
+            psis_slow = tmp @ V_rot.T
+            self.psis = psis_slow @ V.T
 
             # Store results for this timestep if requested
             if (i + 1) == save_idx[out_i + 1]:

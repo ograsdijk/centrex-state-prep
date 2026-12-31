@@ -210,6 +210,7 @@ def propagate(
     time_scales: Optional[np.ndarray],
     beat_fields: list[tuple[int, np.ndarray]],
     manifolds: np.ndarray,
+    pairs: List[tuple[int, int]],
     phases: Optional[np.ndarray],
     blocks: np.ndarray,
     initial_vectors: np.ndarray,
@@ -220,6 +221,8 @@ def propagate(
     progress: Optional[Callable[[int], object]],
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Run the time loop. `terms` starts one sample before the first step.
+
+    `pairs` lists the lower and higher `J` of each microwave field.
 
     Returns the final states, the final tracked eigenvectors and the label gaps.
     """
@@ -251,6 +254,7 @@ def propagate(
         average_beats=average_beats,
         beats=beats,
         manifolds=contiguous(manifolds, dtype=np.int64),
+        pairs=[(int(lower), int(higher)) for lower, higher in pairs],
         phases=None if phases is None else contiguous(phases, dtype=complex),
         block_of_state=blocks.tolist(),
         initial_vectors=contiguous(initial_vectors, dtype=complex),

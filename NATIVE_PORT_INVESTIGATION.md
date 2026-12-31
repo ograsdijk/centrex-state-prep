@@ -241,7 +241,10 @@ states, full trajectory, 8 threads, one run each. Errors are against the new ste
 | New | 27,391 | 30.7 s | 6.3e-3 | 9.1e-3 |
 | New | 18,261 | 26.3 s | 2.2e-2 | 3.5e-2 |
 
-- 3.2x fewer steps with slightly smaller errors than the paper's run, at the same cost per step.
+- Correction (2026-12-31): the runs in this table end at slightly different times, which adds to
+  their errors. With equal end times the frozen run and the new step (30,435 steps) are both
+  wrong by 3.8e-3.
+- 3.2x fewer steps with the same error as the paper's run, at the same cost per step.
   This replaces the 5-6x estimated above from one scan point and 16 starting states. The times in
   the table suggest 3.7x, but another program was using the computer: the same trial run took
   44.5 s later.

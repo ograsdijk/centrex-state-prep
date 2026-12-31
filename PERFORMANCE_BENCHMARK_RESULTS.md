@@ -1,5 +1,29 @@
 # Performance Benchmark Results
 
+## Two missing effects of the microwave carrier (fixed 2026-12-31)
+
+The package describes the microwaves in a rotating frame, with states that the DC field dresses. Two terms were wrong, in Python, Rust and on the GPU:
+
+1. While the DC field changes, the eigenstates of one J pick up small parts of another J. In the rotating frame that link turns at the carrier (13 to 40 GHz) and averages out. The package applied it without the rotation, which is a weak false drive, present even with the microwaves off.
+2. The driven states contain small admixtures of other J, and these add to the coupling. The package left them out, so Rabi rates were too high by 1e-5 to 2e-4 at 50 to 150 V/cm and up to 8e-4 at 300 V/cm.
+
+Compared with a direct integration of the Schroedinger equation with `cos(omega t)`, without a rotating frame. Largest population error:
+
+| Case | Before | Now |
+| --- | ---: | ---: |
+| Four tones (two on J = 1 to 2, two on 2 to 3), J = 0 to 3, crossed polarizations, tilted B, 3000 m/s | 4.1e-4 | 8e-6 |
+| Entrance field ramp without microwaves, transfer from J = 1 to 2 | 1.2e-6 | below 1e-15 |
+| Constant 300 V/cm, weak drive (0.15 MHz), linear light | 1.7e-2 | below 5e-5 |
+| Same, elliptical light | 4.5e-3 | below 5e-5 |
+
+- The four-tone reference is extrapolated from steps of 1.8 and 2.5 ps; without that its own error is 4e-5. Python, Rust and the GPU give the same error to 1e-6.
+- The errors at constant field are large because the drive lasts 120 us: a wrong Rabi rate adds up over time.
+- What remains grows with the microwave power (2e-4 at a 1 MHz coupling) and does not depend on the timestep: the rotating-wave approximation itself.
+- Final populations of the benchmark setups change by at most 4.4e-4 (aligned), 9.4e-4 (cascade), 3.1e-4 (transverse B) and 1.4e-3 (rotational-cooling tones, 13 points). In the SPA paper scans, the first correction alone moves the detected signal by up to 6.7e-4 (AP2), 3.9e-4 (AP1) and 9e-5 (references), for one molecule and phase.
+- No measurable cost: the differences between old and new times are within the run-to-run variation.
+- `simulate_batched` with a dense `H_mu_t` has the first correction only, because it receives the fields already summed.
+- `tests/test_dressed_couplings.py` checks both against exact results.
+
 ## Field component along the microwave beam (2026-12-30)
 
 `BeamPolarization` includes it. One CPU scan of the SPA1 + SPA2 cascade (12 points, 300 steps, 3 repeats after a warmup) takes 0.61 ± 0.01 s with the component and 0.27 s without, because the component couples mF levels that are otherwise solved separately.

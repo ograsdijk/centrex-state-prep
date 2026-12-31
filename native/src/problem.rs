@@ -54,6 +54,8 @@ pub struct Problem<'a> {
     /// Average the beat phases over each step instead of freezing them at its midpoint.
     pub average_beats: bool,
     pub manifolds: &'a [i64],
+    /// Lower and higher J manifold of each field.
+    pub pairs: Vec<(i64, i64)>,
     /// Basis phases that make the Hamiltonian real, if there are any.
     pub phases: Option<&'a [C]>,
     /// Independent blocks of basis states.
@@ -86,7 +88,9 @@ impl Problem<'_> {
         self.microwaves[(t * self.m + field) * 4].re
     }
 
-    pub fn microwave_hamiltonian(&self, t: usize, (field, half): (usize, Half), h: &mut [C]) {
+    /// The part of a field's Hamiltonian that oscillates as `exp(+i w t)`, with both
+    /// triangles; see `MicrowaveField.get_resonant_t_func`.
+    pub fn resonant_hamiltonian(&self, t: usize, field: usize, h: &mut [C]) {
         h.fill(C::ZERO);
         let amplitude = self.amplitude(t, field);
         for axis in 0..3 {
@@ -94,14 +98,9 @@ impl Problem<'_> {
             if p == C::ZERO {
                 continue;
             }
-            if half != Half::Lowering {
-                for &(i, j, x) in &self.couplings[field * 6 + axis] {
+            for triangle in [0, 3] {
+                for &(i, j, x) in &self.couplings[field * 6 + triangle + axis] {
                     h[i as usize * self.n + j as usize] += x * p * amplitude;
-                }
-            }
-            if half != Half::Raising {
-                for &(i, j, x) in &self.couplings[field * 6 + 3 + axis] {
-                    h[i as usize * self.n + j as usize] += x * p.conj() * amplitude;
                 }
             }
         }

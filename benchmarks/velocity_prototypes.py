@@ -4,6 +4,7 @@ The group-preserving worker split, grouped state updates and eight-step GPU tile
 are in production since 2026-12-29. The prototypes therefore patch a fixed earlier
 revision, which also predates the removal of same-J microwave terms.
 """
+import functools
 from pathlib import Path
 import subprocess
 import sys
@@ -24,7 +25,19 @@ def clone(module, suffix, source):
     sys.modules[name] = result
     exec(compile(source, name, 'exec'), result.__dict__)
     result.__source__ = source
+    simulator = result.__dict__.get('Simulator')
+    for loop in ('_time_evolve_mu_batched_shared_slow', '_time_evolve_mu_batched_shared_slow_multitone'):
+        if simulator is not None and hasattr(simulator, loop):
+            setattr(simulator, loop, without_drives(getattr(simulator, loop)))
     return result
+
+
+def without_drives(loop):
+    """An earlier loop, called by the current scan. It predates `drives`."""
+    @functools.wraps(loop)
+    def call(self, *, drives=None, **options):
+        return loop(self, **options)
+    return call
 
 
 def pinned_source(path):

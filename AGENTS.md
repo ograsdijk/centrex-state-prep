@@ -198,7 +198,10 @@ final-only or monitor-only storage; benchmark numbers are in
 
 The microwave field is `Re(p E exp(-i omega t))` in the axes of the DC fields. `H_list` holds
 the x, y and z couplings of a true vector; the upper triangle (lower J on the left) gets
-`conj(p)` and the lower triangle `p`. This is written out in `MicrowaveField`,
+`conj(p)` and the lower triangle `p`. That is `get_H_t_func`, for bare J states. Between
+states mixed by the DC field the solvers need the part that oscillates as `exp(+i omega t)`,
+`get_resonant_t_func`, with `conj(p)` in both triangles; the GPU matrices hold that part.
+The convention is written out in `MicrowaveField`,
 `state_prep_gpu/microwave_factors.py`, `rust_backend.build_terms` and the plotter, so change them
 together. `tests/test_microwave_vector.py` checks it against angular momentum operators, the
 Stark Hamiltonian and Maxwell's equations. The dipole elements of `centrex_tlf` count y with
@@ -238,9 +241,16 @@ instead of looping `run()` whenever `H_slow(t)` is identical across points.
   fallback, so keep `workers=1` there. `workers=1` never enters the loky path at
   all.
 - Microwave couplings within one J manifold, or between manifolds a tone does not
-  drive, are dropped (`_rotating_frame_basis`; `_frame.py` on the GPU). The DC field
-  creates them, but they rotate at the carrier. `tests/test_same_manifold_couplings.py`
-  guards this by describing one tone in two rotating frames.
+  drive, are dropped (`_Drive.coupling`; `field_couplings` in `_frame.py` on the GPU;
+  `frame.rs`). The DC field creates them, but they rotate at the carrier.
+  `tests/test_same_manifold_couplings.py` guards this by describing one tone in two
+  rotating frames. The elements that are kept use the complete eigenvectors.
+- States stay in the slow eigenbasis between steps. The change of basis (`_basis_change`,
+  `basis_change`, `within_manifolds`) keeps only elements within one J manifold: links to
+  other J rotate at the carrier too, and applied once per step they would act as a false
+  resonant drive wherever the DC field changes. Never go back to the bare basis within the
+  loop, as `psi @ V.T` and then `@ V_next.conj()` puts them back.
+  `tests/test_dressed_couplings.py` compares both points with exact results.
 - `block_eigh=True` also keeps J manifolds without microwave coupling out of the
   per-point solves. That is exact and works for any DC field direction.
 - Velocity scans keep points with identical microwave settings on one worker
@@ -284,7 +294,9 @@ Flat and array-based on purpose — it does *not* consume `state_prep` objects.
 - `simulator.py` — `simulate_batched(...)` plus dense-microwave,
   scalar-envelope, compact-microwave, and shared-slow scan variants.
 - `multitone.py` — shared-slow scan with several carriers on one J manifold.
-- `_frame.py` — J manifold assignment of slow eigenvectors; which states are driven.
+- `_frame.py` — J manifold assignment of slow eigenvectors, which states are driven, and the
+  couplings and change of basis between dressed states. `simulate_batched` gets its fields
+  already summed (`H_mu_t`) and so leaves out the coupling through J admixtures.
 - `_blocks.py` — exact block detection and block eigensolves.
 - `_reorder.py` — batched eigenvector reordering on GPU.
 - `_torch.py` — lazy PyTorch import. PyTorch is never imported at package

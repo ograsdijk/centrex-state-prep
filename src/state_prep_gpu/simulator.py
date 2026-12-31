@@ -5,7 +5,16 @@ from operator import index
 from typing import Any, Optional
 
 from ._torch import torch as get_torch
-from ._frame import coupled_states, manifold_labels, rotating_frame_basis
+from ._frame import (
+    basis_change,
+    coupled_states,
+    field_couplings,
+    make_drives,
+    manifold_labels,
+    raising_matrices,
+    rotating_frame_basis,
+    total_coupling,
+)
 from ._reorder import reorder_evecs_batched
 from .slow_hamiltonian import BatchedSlowHamiltonianTerms, slow_hamiltonian_batch
 
@@ -98,7 +107,10 @@ def simulate_batched_compact_microwaves(
         H_mu(field, t) = sum_k coeff_u[t, field, k] * Hu[field, k]
                       + sum_k coeff_l[t, field, k] * Hl[field, k]
 
-    and then combined per batch point via `coupling_scales[b, field]`.
+    and then combined per batch point via `coupling_scales[b, field]`. `Hu` and `Hl` are
+    the upper and lower triangles, and `coeff_l_t` the conjugate of `coeff_u_t`. Between
+    the dressed states, `coeff_u_t` with `Hu + Hl` gives the coupling from the higher to
+    the lower J, and the adjoint is added.
 
     Shapes
     ------
@@ -206,6 +218,12 @@ def simulate_batched_compact_microwaves(
 
     diag_idx = torch.arange(n, device=psi.device)
 
+    H_axes = Hu + Hl
+    drives, manifolds = make_drives(torch, manifolds, H_axes.abs().sum(1).to(H_axes.dtype))
+    weights = coupling_scales.to(dtype=H_axes.dtype)
+    psi_slow = psi @ V_ref.conj()
+    V_old, columns_old = V_ref, manifolds
+
     last_evecs = V_ref
     for i in range(T - 1):
         H_slow = slow_hamiltonian_batch(terms, E_t[i], B_t[i])  # (B,n,n)
@@ -215,42 +233,29 @@ def simulate_batched_compact_microwaves(
         E_tracked, evecs_tracked = reorder_evecs_batched(V, D, V_ref)
         last_evecs = evecs_tracked
 
-        # Build per-field microwave Hamiltonians on GPU (M,n,n)
-        cu = coeff_u_t[i]  # (M,3)
-        cl = coeff_l_t[i]  # (M,3)
-        H_fields = (
-            cu[:, 0, None, None] * Hu[:, 0]
-            + cu[:, 1, None, None] * Hu[:, 1]
-            + cu[:, 2, None, None] * Hu[:, 2]
-            + cl[:, 0, None, None] * Hl[:, 0]
-            + cl[:, 1, None, None] * Hl[:, 1]
-            + cl[:, 2, None, None] * Hl[:, 2]
-        )
-
-        # Combine across microwave fields per batch point: (B,M) x (M,n,n) -> (B,n,n)
-        H_mu = torch.tensordot(
-            coupling_scales.to(dtype=H_fields.dtype),
-            H_fields,
-            dims=([1], [0]),
+        # Part of each field that oscillates as exp(+i omega t), on GPU (M,n,n)
+        drives.matrices = raising_matrices(
+            torch, (coeff_u_t[i][..., None, None] * H_axes).sum(1), drives.general
         )
 
         # Rotating-frame Hamiltonian in slow-eigenbasis
-        V_mu, order = rotating_frame_basis(torch, V, E_tracked, manifolds)
-        H_rot = torch.matmul(V_mu.mH, torch.matmul(H_mu, V_mu))
+        order = torch.argsort(E_tracked, dim=-1, stable=True)
+        columns = manifolds[order]
+        H_rot = total_coupling(torch, drives, weights, V, (manifolds, columns))
         # Add diagonal shifts: slow energies + detuning shifts (CPU batched semantics)
         H_rot[:, diag_idx, diag_idx] += D
         H_rot[:, diag_idx, diag_idx] += torch.gather(D_mu_diag_batch, -1, order)
 
         D_rot, V_rot = torch.linalg.eigh(H_rot)
-        A = torch.matmul(V, V_rot)
-
-        phases_rot = torch.exp(-1j * D_rot * dt_arr[i])
-        tmp = torch.matmul(psi, torch.conj(A))
-        tmp *= phases_rot[:, None, :]
-        psi = torch.matmul(tmp, torch.swapaxes(A, -2, -1))
+        psi_slow = psi_slow @ basis_change(torch, V, columns, V_old, columns_old).mT
+        V_old, columns_old = V, columns
+        tmp = psi_slow @ V_rot.conj()
+        tmp *= torch.exp(-1j * D_rot * dt_arr[i])[:, None, :]
+        psi_slow = tmp @ V_rot.mT
 
         V_ref = evecs_tracked
 
+    psi = psi_slow @ V_old.mT
     probabilities_final = None
     if return_final_probabilities:
         probabilities_final = _batched_probabilities(psi, last_evecs)
@@ -402,6 +407,9 @@ def simulate_batched_scalar_microwaves(
         torch, psi, T, store_every
     )
 
+    drives, manifolds = make_drives(torch, manifolds, H_mu_base_fields)
+    psi_slow = psi @ V_ref.conj()
+    V_old, columns_old = V_ref, manifolds
     last_evecs = V_ref
     for i in range(T - 1):
         H_slow = slow_hamiltonian_batch(terms, E_t[i], B_t[i])  # (B,n,n)
@@ -415,21 +423,19 @@ def simulate_batched_scalar_microwaves(
         weights = coupling_scales * amp_i
         weights = _as_torch_complex(weights, dtype=terms.Hff.dtype, device=terms.Hff.device)
 
-        # Combine across fields per batch: (B,M) x (M,n,n) -> (B,n,n)
-        H_mu = torch.tensordot(weights, H_mu_base_fields, dims=([1], [0]))
-
-        V_mu, order = rotating_frame_basis(torch, V, E_tracked, manifolds)
-        H_rot = torch.matmul(V_mu.mH, torch.matmul(H_mu, V_mu))
+        order = torch.argsort(E_tracked, dim=-1, stable=True)
+        columns = manifolds[order]
+        H_rot = total_coupling(torch, drives, weights, V, (manifolds, columns))
         H_rot[:, diag_idx, diag_idx] += D
         H_rot[:, diag_idx, diag_idx] += torch.gather(D_mu_diag_batch, -1, order)
 
         D_rot, V_rot = torch.linalg.eigh(H_rot)
-        A = torch.matmul(V, V_rot)
-
-        phases_rot = torch.exp(-1j * D_rot * _dt_for_step(dt_arr, i))
-        tmp = torch.matmul(psi, torch.conj(A))
-        tmp *= phases_rot[:, None, :]
-        psi = torch.matmul(tmp, torch.swapaxes(A, -2, -1))
+        psi_slow = psi_slow @ basis_change(torch, V, columns, V_old, columns_old).mT
+        V_old, columns_old = V, columns
+        tmp = psi_slow @ V_rot.conj()
+        tmp *= torch.exp(-1j * D_rot * _dt_for_step(dt_arr, i))[:, None, :]
+        psi_slow = tmp @ V_rot.mT
+        psi = psi_slow @ V.mT
 
         history_cursor = _store_history(
             psi_history, history_indices, history_cursor, i + 1, psi
@@ -686,6 +692,9 @@ def simulate_batched_scalar_microwaves_shared_slow(
         overlap = torch.abs(torch.matmul(torch.conj(V_ref_ini.T), mv.T))  # (n,K)
         monitor_idx = torch.argmax(overlap, dim=0).to(torch.int64)  # (K,)
 
+    drives, manifolds = make_drives(torch, manifolds, H_mu_base_fields)
+    psi_slow = psi @ V_ref.conj()
+    V_old, labels_old = V_ref, manifolds
     diag_idx = torch.arange(n_coupled, device=psi.device)
     if profile_step_stride < 1:
         raise ValueError("profile_step_stride must be >= 1")
@@ -762,9 +771,7 @@ def simulate_batched_scalar_microwaves_shared_slow(
             # then combine the rotated fields per point. Rotating a combined
             # (B,n,n) Hamiltonian would repeat two dense n x n multiplies B times.
             stamp = begin(sampled)
-            V_mu, order = rotating_frame_basis(
-                torch, slow_vectors[local], tracked_energies[local], manifolds
-            )
+            order = torch.argsort(tracked_energies[local], dim=-1, stable=True)
             keys = coupled[order]
             if slow_labels is None:
                 keys = torch.where(keys, 0, n_blocks)
@@ -773,10 +780,18 @@ def simulate_batched_scalar_microwaves_shared_slow(
             keys, columns = torch.sort(keys, dim=-1, stable=True)
             layout_changed |= (keys != column_keys).any()
             gather = columns[:, None, :].expand(-1, n, -1)
-            V_mu = torch.gather(V_mu, -1, gather)[..., :n_coupled]
             V_sorted = torch.gather(slow_vectors[local], -1, gather)
+            level_labels = torch.gather(manifolds[order], -1, columns)
+            changes = basis_change(
+                torch, V_sorted, level_labels,
+                torch.cat((V_old[None], V_sorted[:-1])),
+                torch.cat((labels_old[None], level_labels[:-1])),
+            )
+            V_old, labels_old = V_sorted[-1].clone(), level_labels[-1].clone()
             # k = n_coupled below
-            rotated = V_mu.mH[:, None] @ (H_mu_base_fields[None] @ V_mu[:, None])  # (W,M,k,k)
+            rotated = field_couplings(
+                torch, drives, V_sorted[..., :n_coupled], (manifolds, level_labels[..., :n_coupled])
+            )  # (W,M,k,k), raising half
             if amp_t.ndim == 2:
                 envelope = amp_t[tile_start:tile_end, None]
             else:
@@ -787,6 +802,7 @@ def simulate_batched_scalar_microwaves_shared_slow(
                 scales[None] * envelope, dtype=terms.Hff.dtype, device=terms.Hff.device
             )  # (W,G,M)
             H_rot = (weights @ rotated.flatten(2)).reshape(-1, n_coupled, n_coupled)
+            H_rot = H_rot + H_rot.mH
             diagonal = (
                 torch.gather(slow_values[local], -1, columns)[:, None]
                 + shifts[:, torch.gather(order, -1, columns)].transpose(0, 1)
@@ -804,7 +820,7 @@ def simulate_batched_scalar_microwaves_shared_slow(
                 (rot_values.reshape(width, -1, n_coupled), diagonal[..., n_coupled:].real), dim=-1
             )
             rot_vectors = rot_vectors.reshape(width, -1, n_coupled, n_coupled)
-            del H_rot, rotated, weights, envelope, V_mu, diagonal, gather, keys, columns
+            del H_rot, rotated, weights, envelope, diagonal, gather, keys, columns
             finish("batched_rotating_eigh", stamp, width)
 
             for offset in range(width):
@@ -817,7 +833,7 @@ def simulate_batched_scalar_microwaves_shared_slow(
                 # one dense A matrix per scan point and matches the CPU shared-basis
                 # update: transform the states into the shared slow basis, propagate
                 # with V_rot, then transform back once for all scan points.
-                psi_slow = psi @ V.conj()
+                psi_slow = psi_slow @ changes[offset].T
                 if group_order is not None:
                     # Equal-sized groups share V_rot, so their states are packed
                     # into one multiplication and only the phases stay per point.
@@ -840,15 +856,16 @@ def simulate_batched_scalar_microwaves_shared_slow(
                     phases = torch.exp(-1j * D_rot * step_dt)[:, None, :].to(psi.dtype)
                     psi_slow[..., :n_coupled] = (tmp * phases[..., :n_coupled]) @ V_rot.mT
                     psi_slow[..., n_coupled:] *= phases[..., n_coupled:]
-                psi = psi_slow @ V.T
-                history_cursor = _store_history(
-                    psi_history, history_indices, history_cursor, step + 1, psi
-                )
+                if psi_history is not None:
+                    history_cursor = _store_history(
+                        psi_history, history_indices, history_cursor, step + 1, psi_slow @ V.T
+                    )
                 finish("state_update", stamp)
             # Release this tile's views before allocating the next one.
-            del rot_values, rot_vectors, D_rot, V_rot, tmp, psi_slow, V, V_sorted
+            del rot_values, rot_vectors, D_rot, V_rot, tmp, V, V_sorted, changes
         del slow_values, slow_vectors, slow_labels, tracked_energies
 
+    psi = psi_slow @ V_old.T
     if blocks is not None and bool(layout_changed):
         raise RuntimeError(
             "Eigenvector tracking moved a level between exact blocks; use block_eigh=False"
@@ -940,6 +957,10 @@ def simulate_batched(
         omitted, the first E_t/B_t samples are used for initialization.
     H_mu_t:
         Optional microwave Hamiltonian in the QN basis with shape (T-1, B, n, n).
+        The fields are already summed here, so the part of each coupling that comes
+        from J mixing by the DC field cannot be assigned to a carrier and is left out.
+        That changes Rabi rates by 1e-5 to 1e-3 at 50 to 300 V/cm; the other entry
+        points include it.
         If omitted, evolves only under H_slow.
     D_mu:
         Optional detuning/rotating-frame diagonal shift.
@@ -1031,6 +1052,8 @@ def simulate_batched(
         torch, psi, T, store_every
     )
 
+    psi_slow = psi @ V_ref.conj()
+    V_old, columns_old = V_ref, manifolds
     # Evolve
     last_evecs = V_ref
     for i in range(T - 1):
@@ -1049,6 +1072,7 @@ def simulate_batched(
         else:
             H_mu = H_mu_t[i]
             V_mu, order = rotating_frame_basis(torch, V, E_tracked, manifolds)
+            columns = manifolds[order]
             points = torch.arange(batch, device=psi.device)[:, None, None]
             H_rot = torch.matmul(V_mu.mH, torch.matmul(H_mu, V_mu))
             H_rot = H_rot + D_mu[points, order[:, :, None], order[:, None, :]]
@@ -1056,12 +1080,12 @@ def simulate_batched(
             H_rot[:, diag_idx, diag_idx] += D
 
             D_rot, V_rot = torch.linalg.eigh(H_rot)
-            A = torch.matmul(V, V_rot)
-
-            phases_rot = torch.exp(-1j * D_rot * _dt_for_step(dt_arr, i))
-            tmp = torch.matmul(psi, torch.conj(A))
-            tmp *= phases_rot[:, None, :]
-            psi = torch.matmul(tmp, torch.swapaxes(A, -2, -1))
+            psi_slow = psi_slow @ basis_change(torch, V, columns, V_old, columns_old).mT
+            V_old, columns_old = V, columns
+            tmp = psi_slow @ V_rot.conj()
+            tmp *= torch.exp(-1j * D_rot * _dt_for_step(dt_arr, i))[:, None, :]
+            psi_slow = tmp @ V_rot.mT
+            psi = psi_slow @ V.mT
 
         history_cursor = _store_history(
             psi_history, history_indices, history_cursor, i + 1, psi

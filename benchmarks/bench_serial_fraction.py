@@ -69,6 +69,7 @@ def make_instrumented(timings: dict[str, float]):
         monitor_states, store_final_probabilities, store_final_monitor_probabilities,
         progress, eig_backend, time_sampling="mid", propagator="frozen",
         eigen_blocks=None,
+        drives=None,  # this copy of the loop predates it
     ):
         # Refuse rather than silently ignore. This loop implements only the
         # frozen path; accepting `magnus` here would report the frozen split

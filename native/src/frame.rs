@@ -2,7 +2,7 @@
 
 use crate::eigen::eigh_real;
 use crate::labels::{assign, components};
-use crate::problem::{Columns, Problem};
+use crate::problem::{Columns, Half, Problem};
 use crate::simd::multiversion;
 use num_complex::Complex64 as C;
 
@@ -123,6 +123,73 @@ pub fn link(n: usize, old: &Columns, new: &Columns) -> Link {
 }
 }
 
+multiversion! {
+/// Keeps the part of a basis change within each J manifold and makes it unitary again.
+///
+/// The other part would act as a constant resonant drive while the DC field changes; see
+/// `_basis_change` in `simulator.py`. `new` and `old` are the manifolds of the levels.
+pub fn within_manifolds(change: Columns, new: &[i64], old: &[i64]) -> Result<Columns, String> {
+    let n = new.len();
+    let mut change: Columns = change
+        .into_iter()
+        .zip(new)
+        .map(|(row, m)| row.into_iter().filter(|x| old[x.0 as usize] == *m).collect())
+        .collect();
+    let mut y = vec![C::ZERO; n];
+    for _ in 0..12 {
+        let mut by_old: Columns = vec![vec![]; n];
+        for (j, row) in change.iter().enumerate() {
+            for &(i, x) in row {
+                by_old[i as usize].push((j as u16, x));
+            }
+        }
+        // Excess of `change * change^H` over the identity; tiny elements do not matter.
+        let mut error = 0.0f64;
+        let mut excess: Columns = Vec::with_capacity(n);
+        for (j, row) in change.iter().enumerate() {
+            y.fill(C::ZERO);
+            for &(i, x) in row {
+                for &(k, z) in &by_old[i as usize] {
+                    y[k as usize] += x * z.conj();
+                }
+            }
+            y[j] -= 1.0;
+            error = y.iter().fold(error, |a, x| a.max(x.norm()));
+            excess.push(
+                (0..n).filter(|&k| y[k].norm() > 1e-17).map(|k| (k as u16, y[k])).collect(),
+            );
+        }
+        if error < 1e-15 {
+            return Ok(change);
+        }
+        if error > 0.9 {
+            break;
+        }
+        let corrected = change
+            .iter()
+            .zip(&excess)
+            .map(|(row, excess)| {
+                y.fill(C::ZERO);
+                for &(i, x) in row {
+                    y[i as usize] = x;
+                }
+                for &(k, e) in excess {
+                    for &(i, x) in &change[k as usize] {
+                        y[i as usize] -= 0.5 * e * x;
+                    }
+                }
+                (0..n).filter(|&i| y[i] != C::ZERO).map(|i| (i as u16, y[i])).collect()
+            })
+            .collect();
+        change = corrected;
+        if error < 1e-8 {
+            return Ok(change);
+        }
+    }
+    Err("the DC field mixes J too differently in consecutive steps; use more steps".into())
+}
+}
+
 fn change_element(change: &Columns, i: usize, j: usize) -> C {
     change[j]
         .iter()
@@ -139,40 +206,51 @@ pub fn step(
     y: &mut [C],
 ) -> Step {
     let n = p.n;
-    // Keep only each dressed state's own J manifold; see `_rotating_frame_basis`.
-    let vectors: Columns = (0..n)
-        .map(|c| {
-            let manifold = p.manifolds[labels[c]];
-            let own = |x: &&(u16, C)| p.manifolds[x.0 as usize] == manifold;
-            slow.vectors[c].iter().filter(own).cloned().collect()
-        })
-        .collect();
+    let vectors = &slow.vectors;
+    let levels_of = |manifold: i64| -> Vec<usize> {
+        (0..n).filter(|&c| p.manifolds[labels[c]] == manifold).collect()
+    };
 
     let mut rotated = vec![vec![C::ZERO; n * n]; p.parts.len()];
-    for (part, out) in p.parts.iter().zip(&mut rotated) {
-        if p.amplitude(t, part.0) == 0.0 {
+    for q in 0..p.parts.len() {
+        let (field, half) = p.parts[q];
+        if p.amplitude(t, field) == 0.0 {
             continue;
         }
-        p.microwave_hamiltonian(t, *part, h);
+        if half == Half::Lowering {
+            // Follows the raising half of the same field.
+            let (before, after) = rotated.split_at_mut(q);
+            for (x, a) in after[0].iter_mut().enumerate() {
+                *a = before[q - 1][x % n * n + x / n].conj();
+            }
+            continue;
+        }
+        // Only elements between the field's own manifolds are near resonance; see `_Drive`.
+        let (lower, higher) = (levels_of(p.pairs[field].0), levels_of(p.pairs[field].1));
+        let out = &mut rotated[q];
+        p.resonant_hamiltonian(t, field, h);
         let columns: Vec<Vec<(usize, C)>> = (0..n)
             .map(|i| {
                 let element = |k: usize| h[k * n + i];
                 (0..n).filter(|&k| element(k) != C::ZERO).map(|k| (k, element(k))).collect()
             })
             .collect();
-        for c in 0..n {
+        for &c in &higher {
             y.fill(C::ZERO);
             for &(i, x) in &vectors[c] {
                 for &(k, z) in &columns[i as usize] {
                     y[k] += z * x;
                 }
             }
-            for r in 0..n {
+            for &r in &lower {
                 let mut a = C::ZERO;
                 for &(k, x) in &vectors[r] {
                     a += x.conj() * y[k as usize];
                 }
                 out[r * n + c] = a;
+                if half == Half::Both {
+                    out[c * n + r] = a.conj();
+                }
             }
         }
     }
