@@ -1,18 +1,17 @@
-import pickle
-from typing import Sequence, Tuple
+from typing import Sequence
 
 import numpy as np
 import numpy.typing as npt
+from centrex_tlf.hamiltonian import matrix_to_states  # noqa: F401 (part of this module)
 from centrex_tlf.states import (
     CoupledBasisState,
     CoupledState,
-    ElectronicState,
-    State,
     UncoupledBasisState,
     UncoupledState,
+    eigenstate_quantum_numbers,  # noqa: F401 (part of this module)
     find_closest_vector_idx,
 )
-from scipy.optimize import linear_sum_assignment
+from centrex_tlf.states import reorder_evecs as _reorder_evecs
 
 
 def vector_to_state(
@@ -38,37 +37,6 @@ def vector_to_state(
         state += amp * QN[j]
 
     return state
-
-
-def matrix_to_states(
-    V: npt.NDArray[np.complex128],
-    QN: Sequence[CoupledBasisState | UncoupledBasisState],
-    E=None,
-):
-    # Find dimensions of matrix
-    matrix_dimensions = V.shape
-
-    # Initialize a list for storing eigenstates
-    eigenstates = []
-
-    for i in range(0, matrix_dimensions[1]):
-        # Find state vector
-        state_vector = V[:, i]
-
-        # Ensure that largest component is real and positive
-        index = np.argmax(np.abs(state_vector))
-        state_vector = state_vector * np.conj(np.sign(state_vector[index]))
-
-        state = vector_to_state(state_vector, QN)
-
-        if E is not None:
-            state.energy = E[i]
-
-        # Store the state in the list
-        eigenstates.append(state)
-
-    # Return the list of states
-    return eigenstates
 
 
 def flip_projections(state: UncoupledState) -> UncoupledState:
@@ -116,41 +84,18 @@ def print_state(state, tol: float = 0.1, probabilities: bool = False) -> None:
             print(f"{value} x {basis_state.state_string()}")
 
 
-def find_max_overlap_idx(state_vec: np.ndarray, V_matrix: np.ndarray) -> int:
-    # Take dot product between each eigenvector in V and state_vec
-    overlap_vectors = np.absolute(V_matrix.conj().T @ state_vec)
-
-    # Find index of state that has the largest overlap
-    index = np.argmax(overlap_vectors)
-
-    return index
+#: Index of the eigenvector (column) with the largest overlap with a state vector.
+find_max_overlap_idx = find_closest_vector_idx
 
 
 def reorder_evecs(
     V_in: np.ndarray, E_in: np.ndarray, V_ref: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """
-    Reorder eigenvectors so that overlaps with V_ref are maximized.
+    Reorder eigenvectors so that overlaps with V_ref are maximized, with the phase of
+    each one aligned to its reference.
     """
-    # Overlap matrix: O[j, k] = <V_ref_j | V_in_k>
-    O = V_ref.conj().T @ V_in
-    cost = -np.abs(O)
-
-    rows, cols = linear_sum_assignment(cost)
-    # rows is [0,1,...,N-1], cols gives matching
-    p = cols
-
-    V_out = V_in[:, p]
-    E_out = E_in[p]
-
-    # Phase alignment for continuity
-    phases = O[rows, p]
-    magnitude = np.abs(phases)
-    # A vector orthogonal to its reference has no phase to align.
-    alignment = np.divide(phases, magnitude, out=np.ones_like(phases), where=magnitude > 0)
-    V_out *= alignment[np.newaxis, :].conj()
-
-    return E_out, V_out
+    return _reorder_evecs(V_in, E_in, V_ref, align_phases=True)
 
 
 # --- Identifying eigenstates by quantum numbers -----------------------------
@@ -173,87 +118,12 @@ def reorder_evecs(
 # These helpers identify a state by what it is rather than by where it sits in
 # an array, which is immune to that whole class of failure. Use them in
 # preference to a tracked index whenever an observable depends on the answer.
-
-def _coupled_transform(
-    QN: Sequence[CoupledBasisState | UncoupledBasisState],
-) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Return ``U[c, u] = <coupled c|uncoupled u>``, and F and F1 per coupled index.
-
-    F1 is needed because ``(J, F, mF)`` is not a complete label: for J=1 there
-    are two F=1 levels, one built from F1=1/2 and one from F1=3/2.
-    """
-    decompositions = [q.transform_to_coupled() for q in QN]
-    keys: dict[tuple, int] = {}
-    for decomposition in decompositions:
-        for _, coupled in decomposition.data:
-            key = (coupled.electronic_state, coupled.J, coupled.F1, coupled.F, coupled.mF)
-            keys.setdefault(key, len(keys))
-
-    U = np.zeros((len(keys), len(QN)), dtype=complex)
-    for u, decomposition in enumerate(decompositions):
-        for amplitude, coupled in decomposition.data:
-            key = (coupled.electronic_state, coupled.J, coupled.F1, coupled.F, coupled.mF)
-            U[keys[key], u] += amplitude
-
-    ordered = sorted(keys, key=keys.get)
-    F_of_coupled = np.array([key[3] for key in ordered], dtype=float)
-    F1_of_coupled = np.array([key[2] for key in ordered], dtype=float)
-    return U, F_of_coupled, F1_of_coupled
-
-
-def _spread(weights: np.ndarray, values: np.ndarray) -> np.ndarray:
-    """Standard deviation of `values` under the per-column distribution `weights`."""
-    mean = weights.T @ values
-    return np.sqrt(np.maximum(weights.T @ values**2 - mean**2, 0.0))
-
-
-def eigenstate_quantum_numbers(
-    V: np.ndarray,
-    QN: Sequence[CoupledBasisState | UncoupledBasisState],
-) -> dict[str, np.ndarray]:
-    """(J, F1, F, mF) expectation values and spreads for each column of ``V``.
-
-    Every returned array has one entry per eigenvector. Each quantum number is
-    accompanied by a ``*_spread``: a spread near zero means the quantum number is
-    good for that state and the label is meaningful, while a large spread means
-    the state is a mixture and the label is not. That distinction is load-bearing
-    here -- in a strong Stark field F is badly mixed (the SPA2 "triplet" states
-    have F = 2.372 +- 4.899), and only becomes good once the field has ramped
-    off -- so callers should check the spread rather than assume.
-
-    mF = mJ + m1 + m2 is exact in the uncoupled basis at all times, which makes
-    it the most reliable of the four.
-
-    Pass the *final-time* eigenvectors (``V_fin``) when identifying states that
-    populations are reported against; ``probabilities_final[..., k]`` is the
-    population in ``V_fin[:, k]``.
-    """
-    V = np.asarray(V, dtype=complex)
-    if V.ndim == 1:
-        V = V[:, np.newaxis]
-
-    weights = np.abs(V) ** 2
-    weights = weights / weights.sum(axis=0, keepdims=True)
-
-    mF_uncoupled = np.array([q.mJ + q.m1 + q.m2 for q in QN], dtype=float)
-    J_uncoupled = np.array([q.J for q in QN], dtype=float)
-
-    U, F_of_coupled, F1_of_coupled = _coupled_transform(QN)
-    coupled_weights = np.abs(U @ V) ** 2
-    coupled_weights = coupled_weights / coupled_weights.sum(axis=0, keepdims=True)
-    mean_FF1 = coupled_weights.T @ (F_of_coupled * (F_of_coupled + 1))
-
-    return {
-        "J": weights.T @ J_uncoupled,
-        "J_spread": _spread(weights, J_uncoupled),
-        "F1": coupled_weights.T @ F1_of_coupled,
-        "F1_spread": _spread(coupled_weights, F1_of_coupled),
-        "F": (-1 + np.sqrt(1 + 4 * mean_FF1)) / 2,
-        "F_spread": _spread(coupled_weights, F_of_coupled),
-        "mF": weights.T @ mF_uncoupled,
-        "mF_spread": _spread(weights, mF_uncoupled),
-    }
-
+#
+# `eigenstate_quantum_numbers` comes from centrex_tlf. Check its `*_spread` values:
+# in a strong Stark field F is badly mixed (the SPA2 "triplet" states have
+# F = 2.372 +- 4.899) and only becomes good once the field has ramped off. Pass the
+# final-time eigenvectors (`V_fin`) when identifying states that populations are
+# reported against; `probabilities_final[..., k]` is the population in `V_fin[:, k]`.
 
 def select_eigenstate(
     table: dict[str, np.ndarray],
@@ -379,87 +249,6 @@ class LabelGapTracker:
             "crossing_time_s": self.crossing_time,
             "fourier_width_hz": 1.0 / float(transit_time_s),
         }
-
-
-def make_hamiltonian(path, c1=126030.0, c2=17890.0, c3=700.0, c4=-13300.0):
-    """
-    Generates Hamiltonian based on a pickle file
-    """
-    import sympy
-
-    with open(path, "rb") as f:
-        hamiltonians = pickle.load(f)
-
-        # Substitute values into hamiltonian
-        variables = [
-            sympy.symbols("Brot"),
-            *sympy.symbols("c1 c2 c3 c4"),
-            sympy.symbols("D_TlF"),
-            *sympy.symbols("mu_J mu_Tl mu_F"),
-        ]
-
-        lambdified_hamiltonians = {
-            H_name: sympy.lambdify(variables, H_matrix)
-            for H_name, H_matrix in hamiltonians.items()
-        }
-
-        # Molecular constants
-
-        # Values for rotational constant are from "Microwave Spectral tables: Diatomic molecules" by Lovas & Tiemann (1974).
-        # Note that Brot differs from the one given by Ramsey by about 30 MHz.
-        B_e = 6.689873e9
-        alpha = 45.0843e6
-        Brot = B_e - alpha / 2
-        D_TlF = 4.2282 * 0.393430307 * 5.291772e-9 / 4.135667e-15  # [Hz/(V/cm)]
-        mu_J = 35  # Hz/G
-        mu_Tl = 1240.5  # Hz/G
-        mu_F = 2003.63  # Hz/G
-
-        H = {
-            H_name: H_fn(Brot, c1, c2, c3, c4, D_TlF, mu_J, mu_Tl, mu_F)
-            for H_name, H_fn in lambdified_hamiltonians.items()
-        }
-
-        Ham = (
-            lambda E, B: 2
-            * np.pi
-            * (
-                H["Hff"]
-                + E[0] * H["HSx"]
-                + E[1] * H["HSy"]
-                + E[2] * H["HSz"]
-                + B[0] * H["HZx"]
-                + B[1] * H["HZy"]
-                + B[2] * H["HZz"]
-            )
-        )
-
-        return Ham
-
-
-def make_QN(Jmin, Jmax, I1=1 / 2, I2=1 / 2):
-    """
-    Function that generates a list of quantum numbersfor TlF
-    """
-    QN = [
-        UncoupledBasisState(
-            J,
-            mJ,
-            I1,
-            m1,
-            I2,
-            m2,
-            Omega=0,
-            P=(-1) ** int(J),
-            electronic_state=ElectronicState.X,
-        )
-        for J in np.arange(Jmin, Jmax + 1)
-        for mJ in np.arange(-J, J + 1)
-        for m1 in np.arange(-I1, I1 + 1)
-        for m2 in np.arange(-I2, I2 + 1)
-    ]
-
-    return QN
 
 
 def calculate_transition_frequency(

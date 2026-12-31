@@ -1,13 +1,14 @@
 """Field arithmetic, beam profiles, trajectories and starting states."""
 import warnings
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from scipy.integrate import quad
 
 from state_prep import RepeatedInitialStateWarning, Simulator
 from state_prep.approximate_states import J0_singlet, J0_triplet_0, J0_triplet_m, J0_triplet_p
-from state_prep.electric_fields import ElectricField, lens_Ez
+from state_prep.electric_fields import E_field_lens, ElectricField, lens_Ez
 from state_prep.hamiltonians import SlowHamiltonian
 from state_prep.intensity_profiles import BesselGaussianBeam, GaussianBeam, MeasuredBeam
 from state_prep.magnetic_fields import MagneticField
@@ -33,6 +34,30 @@ def test_field_arithmetic(cls, name):
 def test_electric_and_magnetic_fields_do_not_add():
     with pytest.raises(TypeError):
         ElectricField(lambda R: R) + MagneticField(lambda R: R)
+
+
+def test_shared_field_behaviour():
+    for cls, symbol in ((MagneticField, "B"), (ElectricField, "E")):
+        field = cls(lambda R: np.array([R[2], 1.0, 2.0]), TRAJECTORY.R_t)
+        R = TRAJECTORY.R_t(1e-4)
+        np.testing.assert_array_equal(getattr(field, f"{symbol}_t")(1e-4), field.get_value(R))
+        np.testing.assert_array_equal(getattr(field, f"get_{symbol}_r")(R), [2.0, -1.0, R[2]])
+        assert field != cls(lambda R: np.zeros(3))
+        for position in (False, True):
+            _, axes = plt.subplots()
+            x, values, axes = field.plot(TRAJECTORY, ax=axes, position=position)
+            assert values.shape == (len(x), 3) and axes.get_ylabel().startswith(field._name)
+            plt.close(axes.figure)
+
+
+def test_circular_lens_field_adds_to_other_fields():
+    R = np.array([2e-3, 1e-3, 0.0])
+    lens = ElectricField(E_field_lens)
+    np.testing.assert_allclose(lens.E_R(R)[:2] / lens.E_R(R)[1], [-0.5, 1.0])
+    offset = np.array([0.0, 0.0, 100.0])
+    np.testing.assert_allclose((lens + ElectricField(lambda R: offset)).E_R(R), lens.E_R(R) + offset)
+    positions = np.stack([R, 2 * R], axis=1)
+    np.testing.assert_allclose(E_field_lens(positions)[:, 1], E_field_lens(2 * R))
 
 
 def test_lens_field_on_and_off_axis():

@@ -1,125 +1,49 @@
 import pickle
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Union
 
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import scipy
 from scipy import constants
-from scipy.interpolate import BSpline
+from scipy.interpolate import interp1d
 
 from .core import StaticField
-from .trajectory import Trajectory
 
 efield_dir = Path(__file__).parent / "electric_fields"
 
 
-@dataclass
 class ElectricField(StaticField):
     """
     Class for representing electric fields.
     """
 
+    _symbol = "E"
+    _name = "Electric field"
+    _unit = "V/cm"
+
     def __init__(self, E_R: Callable = None, R_t: Callable = None):
-        self.E_R = E_R
-        self.R_to_r = np.array([[0, 0, 1], [0, -1, 0], [1, 0, 0]])
-
-        # If trajectory over time is provided, generate electric field over time also
-        if R_t is not None:
-            self.E_t = self.get_E_t_func(R_t)
-        else:
-            self.E_t = None
-
-    def __add__(self, other):
-        """
-        Addition of electric fields.
-        """
-        if not isinstance(other, ElectricField):
-            return NotImplemented
-
-        E_R = lambda R: self.E_R(R) + other.E_R(R)
-        return ElectricField(E_R)
-
-    def __sub__(self, other):
-        """
-        Subtraction of electric fields
-        """
-        return self + (-1) * other
-
-    def __mul__(self, a):
-        """
-        Scalar multiplication of electric field.
-        """
-        E_R = lambda R: a * self.E_R(R)
-        return ElectricField(E_R)
-
-    __rmul__ = __mul__
-
-    def __neg__(self):
-        """
-        Negative of electric field
-        """
-        return -1 * self
+        super().__init__(E_R, R_t)
 
     def get_E_R(self, R: np.ndarray) -> np.ndarray:
         """
         Returns the value of the electric field at position R in the XYZ coordinates.
         """
-        return self.E_R(R)
+        return self.get_value(R)
 
     def get_E_r(self, R: np.ndarray) -> np.ndarray:
         """
         Returns the value of the electric field in the xyz basis at position R in XYZ
         coordinates.
         """
-        return self.R_to_r @ self.get_E_R(R)
+        return self.R_to_r @ self.get_value(R)
 
     def get_E_t_func(self, R_t: Callable) -> Callable:
         """
         Returns a function that gives the electric field experienced along
         a given trajectory over time.
         """
-        return lambda t: self.get_E_R(R_t(t))
-
-    def plot(self, trajectory: Trajectory, ax=None, position=False):
-        """
-        Plots the electric field along the given trajectory
-        """
-        E_t = self.get_E_t_func(trajectory.R_t)
-        T = trajectory.get_T()
-
-        t_array = np.linspace(0, T, 1000)
-
-        Es = np.array([E_t(t) for t in t_array])
-
-        if not ax:
-            fig, ax = plt.subplots()
-
-        if not position:
-            ax.plot(t_array / 1e-6, Es[:, 0], label=r"E$_x$")
-            ax.plot(t_array / 1e-6, Es[:, 1], label=r"E$_y$")
-            ax.plot(t_array / 1e-6, Es[:, 2], label=r"E$_z$")
-            ax.set_xlabel(r"Time / $\mu$s")
-            ax.set_ylabel("Electric field / V/cm")
-            ax.set_title("Electric field experienced by molecule over time")
-            ax.legend()
-
-            return t_array, Es, ax
-
-        else:
-            z_array = np.array([trajectory.R_t(t)[2] for t in t_array])
-
-            ax.plot(z_array / 1e-2, Es[:, 0], label=r"E$_x$")
-            ax.plot(z_array / 1e-2, Es[:, 1], label=r"E$_y$")
-            ax.plot(z_array / 1e-2, Es[:, 2], label=r"E$_z$")
-            ax.set_xlabel(r"Z-position / cm")
-            ax.set_ylabel("Electric field / V/cm")
-            ax.set_title("Electric field experienced by molecule over position")
-            ax.legend()
-
-            return z_array, Es, ax
+        return self._along(R_t)
 
 
 def linear_E_field(x, z0=0, E0=200, k=100, n=np.array((0, 0, 1))):
@@ -159,7 +83,8 @@ def E_field_lens(x, z0=0, V=3e4, R=1.75 * 0.0254 / 2, L=0.60, l=20e-3):
     """
 
     # Calculate electric field vector (assumed to be azimuthal and perpendicular to r_vec)
-    E_vec = 2 * V / R**2 * np.array((-x[1], x[0], 0)).reshape(3, 1)
+    # with the same shape as x
+    E_vec = 2 * V / R**2 * np.array((-x[1], x[0], 0 * x[2]))
 
     # Scale the field by a tanh function so it falls off outside the lens
     E_vec = (
@@ -266,18 +191,32 @@ def Ez_from_csv_offset(
     return Ez_interp
 
 
-def _load_interpolator(interp):
+class _Stored:
+    """Stands in for a SciPy object in a field file and only keeps its data."""
+
+    _call_spline = None
+
+
+class _FieldUnpickler(pickle.Unpickler):
     """
-    Rebuild the spline of an interpolator pickled with an older scipy, whose
-    BSpline kept its knots and coefficients under other attribute names.
+    Reads the field files without SciPy's own classes. The files hold `interp1d` objects of an
+    old SciPy, and SciPy 1.18 cannot load those.
     """
-    spline = getattr(interp, "_spline", None)
-    if spline is not None and "_t" not in vars(spline) and "t" in vars(spline):
-        old = vars(spline)
-        interp._spline = BSpline(
-            old["t"], old["c"], old["k"], extrapolate=old["extrapolate"], axis=old["axis"]
-        )
-    return interp
+
+    def find_class(self, module, name):
+        if module.partition(".")[0] == "scipy":
+            return _Stored._call_spline if name.endswith("._call_spline") else _Stored
+        return super().find_class(module, name)
+
+
+def _load_interpolators(path: Union[Path, str]) -> list[interp1d]:
+    """The interpolators in a field file, rebuilt from their tabulated points."""
+    with open(path, "rb") as f:
+        stored = _FieldUnpickler(f).load()
+    return [
+        interp1d(s.x, s.y, kind="cubic" if s._kind == "spline" else s._kind)
+        for s in (stored if isinstance(stored, (list, tuple)) else [stored])
+    ]
 
 
 def E_SPB_from_pickle_old(
@@ -287,10 +226,7 @@ def E_SPB_from_pickle_old(
     """
     Fetches an interpolation function for based on finite element simulations for SPB
     """
-    with open(path, "rb") as f:
-        Ez_interp = _load_interpolator(pickle.load(f))
-
-    return Ez_interp
+    return _load_interpolators(path)[0]
 
 
 def E_SPB_from_pickle(
@@ -301,8 +237,7 @@ def E_SPB_from_pickle(
     """
     path = efield_dir / fname
 
-    with open(path, "rb") as f:
-        E_interps = [_load_interpolator(interp) for interp in pickle.load(f)]
+    E_interps = _load_interpolators(path)
 
     E_func = lambda Z: np.array([E_interps[0](Z), E_interps[1](Z), E_interps[2](Z)])
 

@@ -8,6 +8,7 @@ import itertools
 
 import numpy as np
 import pytest
+from centrex_tlf.states import generate_uncoupled_states_ground
 from scipy import constants
 
 from state_prep import approximate_states as ap
@@ -141,3 +142,25 @@ def test_beam_has_no_divergence(k_vec, p):
     R = np.array([6e-3, 5e-3, 7e-3]) * (1 - k_vec)
     without = abs(divergence(BeamPolarization(p, k_vec, f_long=0), R))
     assert abs(divergence(BeamPolarization(p, k_vec), R)) < 0.02 * without
+
+
+@pytest.mark.parametrize("transition", [(0, 1), (1, 2), (2, 3)])
+def test_couplings_are_direction_cosines(transition):
+    """z has the textbook elements of cos(theta), and x and y follow from it by rotation."""
+    basis = list(generate_uncoupled_states_ground([0, 1, 2, 3]))
+    beam = GaussianBeam(1.0, 0.01, ORIGIN, np.array([1.0, 0, 0]), 1e10)
+    x, y, z = MicrowaveField(*transition, beam, Polarization(lambda R: R), 1e10, basis).H_list
+    j = transition[0]
+    expected = np.zeros((len(basis), len(basis)))
+    for a, lower in enumerate(basis):
+        for b, upper in enumerate(basis):
+            if (lower.J, upper.J) == transition and (lower.mJ, lower.m1, lower.m2) == (upper.mJ, upper.m1, upper.m2):
+                expected[a, b] = expected[b, a] = np.sqrt(((j + 1) ** 2 - lower.mJ**2) / ((2 * j + 1) * (2 * j + 3)))
+    np.testing.assert_allclose(abs(z), expected, atol=1e-12)
+    mJ = np.array([state.mJ for state in basis])
+    rotate = lambda V: (mJ[:, None] - mJ) * V  # commutator with J_z
+    np.testing.assert_allclose(rotate(x), 1j * y, atol=1e-12)
+    np.testing.assert_allclose(rotate(y), -1j * x, atol=1e-12)
+    # x^2 + y^2 + z^2 summed over the upper level is the same for every lower state
+    strength = sum(abs(V) ** 2 for V in (x, y, z))[[s.J == j for s in basis]].sum(axis=1)
+    np.testing.assert_allclose(strength, (j + 1) / (2 * j + 1))
