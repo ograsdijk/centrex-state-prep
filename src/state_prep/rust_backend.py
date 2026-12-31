@@ -29,6 +29,10 @@ except ImportError:
 _STATIC_TERMS = ("Hff", "HSx", "HSy", "HSz", "HZx", "HZy", "HZz")
 
 
+#: Propagators the extension has, and its names for them.
+METHODS = {"frozen": "frozen", "beat_averaged": "fourth", "beat_averaged_6": "sixth"}
+
+
 class RustBackendWarning(UserWarning):
     """A scan asked for the Rust backend but runs in Python."""
 
@@ -47,9 +51,13 @@ def require_extension() -> None:
         )
 
 
-@lru_cache(maxsize=1)
-def _zheevd_address() -> int:
-    """Address of SciPy's own `zheevd`, published for compiled callers."""
+@lru_cache(maxsize=None)
+def _lapack_address(name: str, arguments: int, integers: int) -> int:
+    """Address of a LAPACK routine of SciPy's, published for compiled callers.
+
+    `arguments` and `integers` are the numbers of all and of `int *` arguments that it
+    must have.
+    """
     from scipy.linalg import cython_lapack
 
     get_name = ctypes.pythonapi.PyCapsule_GetName
@@ -57,17 +65,17 @@ def _zheevd_address() -> int:
     get_pointer = ctypes.pythonapi.PyCapsule_GetPointer
     get_pointer.restype = ctypes.c_void_p
     get_pointer.argtypes = [ctypes.py_object, ctypes.c_char_p]
-    capsule = cython_lapack.__pyx_capi__["zheevd"]
+    capsule = cython_lapack.__pyx_capi__[name]
     signature = get_name(capsule)
-    arguments = [a.strip() for a in signature.decode().partition("(")[2].rstrip(")").split(",")]
-    if len(arguments) != 13 or arguments.count("int *") != 7:
-        raise RuntimeError(f"SciPy publishes an unexpected zheevd: {signature.decode()}")
+    found = [a.strip() for a in signature.decode().partition("(")[2].rstrip(")").split(",")]
+    if len(found) != arguments or found.count("int *") != integers:
+        raise RuntimeError(f"SciPy publishes an unexpected {name}: {signature.decode()}")
     return get_pointer(capsule, signature)
 
 
 def unsupported_option(*, propagator: str, block_eigh: bool, eig_backend: str) -> Optional[str]:
     """The first option that only the Python backend implements, or `None`."""
-    if propagator not in ("frozen", "beat_averaged"):
+    if propagator not in METHODS:
         return f"propagator={propagator!r}"
     if not block_eigh:
         return "block_eigh=False"
@@ -147,6 +155,8 @@ def build_terms(
     factor = 2 * np.pi * XConstants.D_TlF / 2
     fields = simulator.microwave_fields
     for j, field in enumerate(fields):
+        if field.Jg >= field.Je:
+            return None, f"a microwave field with Je <= Jg (number {j})"
         if not uses_standard_couplings(field):
             return None, f"a customized microwave field (number {j})"
     halves = [[half(M) for half in (np.triu, np.tril) for M in f.H_list] for f in fields]
@@ -211,18 +221,21 @@ def propagate(
     beat_fields: list[tuple[int, np.ndarray]],
     manifolds: np.ndarray,
     pairs: List[tuple[int, int]],
+    real: bool,
     phases: Optional[np.ndarray],
     blocks: np.ndarray,
     initial_vectors: np.ndarray,
     initial_levels: List[int],
     tolerance: float,
     threads: Optional[int],
-    average_beats: bool,
+    propagator: str,
     progress: Optional[Callable[[int], object]],
 ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Run the time loop. `terms` starts one sample before the first step.
 
-    `pairs` lists the lower and higher `J` of each microwave field.
+    `pairs` lists the lower and higher `J` of each microwave field. With `real`, matrices
+    that basis phases can make real are solved as real; `phases` gives phases that also
+    make the microwave couplings real, if there are any.
 
     Returns the final states, the final tracked eigenvectors and the label gaps.
     """
@@ -238,7 +251,8 @@ def propagate(
     groups = _group_points(scales, shifts, share, threads)
     contiguous = np.ascontiguousarray
     psis, vectors, gaps = _native.scan(
-        zheevd=_zheevd_address(),
+        zheevd=_lapack_address("zheevd", 13, 7),
+        dsyevd=_lapack_address("dsyevd", 11, 6),
         threads=threads,
         tolerance=tolerance,
         static_terms=terms.static_terms,
@@ -251,10 +265,11 @@ def propagate(
         shifts=contiguous(shifts, dtype=float),
         time_scales=np.ones(points) if time_scales is None else contiguous(time_scales),
         beating=beating,
-        average_beats=average_beats,
+        method=METHODS[propagator],
         beats=beats,
         manifolds=contiguous(manifolds, dtype=np.int64),
         pairs=[(int(lower), int(higher)) for lower, higher in pairs],
+        real=real,
         phases=None if phases is None else contiguous(phases, dtype=complex),
         block_of_state=blocks.tolist(),
         initial_vectors=contiguous(initial_vectors, dtype=complex),

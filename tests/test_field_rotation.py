@@ -144,7 +144,10 @@ def test_no_rotation_without_a_common_direction(rotations, name, backend):
     result = scan(simulator, N_steps=100, backend=backend)
     assert rotations == [None]
     reference = scan(simulator, N_steps=100, backend=backend, real_eigh=False)
-    np.testing.assert_array_equal(result.psis_final, reference.psis_final)
+    if backend == "python":
+        np.testing.assert_array_equal(result.psis_final, reference.psis_final)
+    else:  # solves the slow Hamiltonian as real, even if the microwaves are complex
+        assert_same(result, reference, simulator)
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

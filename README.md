@@ -117,7 +117,8 @@ For CPU multitone scans using `propagator="magnus"`, oscillatory integrals are
 reused across power points with identical detunings, velocities and beat
 frequencies. This changes neither the integrator nor its timestep requirement.
 The default `propagator="frozen"` remains unchanged. The GPU multitone path
-uses frozen propagation at the supplied sample times unless `propagator="beat_averaged"`; changing integrators or
+uses frozen propagation at the supplied sample times unless `propagator` is
+`"beat_averaged"` or `"beat_averaged_6"`; changing integrators or
 step counts still requires an accuracy comparison for the intended scan.
 
 For scans where the trajectory, fields and slow Hamiltonian are shared across
@@ -156,17 +157,18 @@ with `benchmarks/bench_rust_backend.py` after a warmup:
 
 | Scan | Points | 8 Python workers | 8 Rust threads | Speedup |
 | --- | ---: | ---: | ---: | ---: |
-| Aligned fields | 100 | 1.473 ± 0.030 | 0.176 ± 0.005 | 8.4x |
-| Aligned cascade | 100 | 1.663 ± 0.043 | 0.209 ± 0.006 | 8.0x |
-| Transverse B | 100 | 2.047 ± 0.109 | 0.929 ± 0.030 | 2.2x |
-| Aligned, 12 settings x 9 velocities | 108 | 1.356 ± 0.040 | 0.104 ± 0.005 | 13.1x |
-| Cascade, 12 x 9 | 108 | 1.485 ± 0.095 | 0.112 ± 0.003 | 13.2x |
-| Transverse B, 12 x 9 | 108 | 1.438 ± 0.108 | 0.379 ± 0.042 | 3.8x |
-| RC leakage example | 132 | 15.827 ± 0.420 | 9.722 ± 0.057 | 1.6x |
+| Aligned fields | 100 | 1.487 ± 0.090 | 0.085 ± 0.006 | 17.5x |
+| Aligned cascade | 100 | 1.886 ± 0.271 | 0.146 ± 0.023 | 12.9x |
+| Transverse B | 100 | 2.414 ± 0.098 | 0.256 ± 0.016 | 9.4x |
+| Aligned, 12 settings x 9 velocities | 108 | 1.440 ± 0.099 | 0.091 ± 0.008 | 15.9x |
+| Cascade, 12 x 9 | 108 | 1.672 ± 0.190 | 0.167 ± 0.024 | 10.0x |
+| Transverse B, 12 x 9 | 108 | 1.907 ± 0.200 | 0.258 ± 0.037 | 7.4x |
+| RC leakage example | 132 | 14.116 ± 0.524 | 1.251 ± 0.054 | 11.3x |
 
-The gain is small where one large complex eigensolve per point dominates, because both
-backends call the same LAPACK routine. Final states agree with Python to rounding.
-Python stays the default.
+It takes the same steps as Python, but applies each step's exponential to the states as a
+series instead of solving an eigenproblem per point. The series is summed to rounding, so
+final states agree with Python to about 1e-8. It needs more terms for longer steps: time per
+step falls as `N_steps` grows. Python stays the default.
 
 The extension has to be built once, which needs a [Rust compiler](https://rustup.rs):
 
@@ -202,6 +204,8 @@ the same cost per step:
 - The default stays `"frozen"`. Without beating tones both give identical results.
 - The saving depends on the setup: 2.4-6x in the RC cases tested. Start with about a third of the
   steps and check convergence; there is no warning for too few steps.
+- `propagator="beat_averaged_6"` integrates the beat to sixth order. A step costs 10-20% more, and
+  the AP2 scan of the SPA paper had about 20 times smaller errors at 30,431 steps.
 - Steps still have to line up with polarization switches.
 - It requires `time_sampling="mid"` (the default) if tones beat.
 

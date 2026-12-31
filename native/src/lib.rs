@@ -9,22 +9,25 @@
 mod eigen;
 mod frame;
 mod labels;
+mod matrix;
 mod problem;
 mod propagate;
 mod simd;
 
 use eigen::Lapack;
-use frame::{link, slow_eigenstates, step, within_manifolds, Link, Slow, Step};
+use frame::{link, slow_eigenstates, step, Link, Scratch, Slow, Step};
+use matrix::Matrix;
 use num_complex::Complex64 as C;
 use numpy::{
     Element, IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods, PyReadonlyArrayDyn,
     PyUntypedArrayMethods,
 };
-use problem::{sparse, Columns, Half, Problem};
-use propagate::propagate;
+use problem::{sparse, Method, Order, Problem};
+use propagate::Task;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use rayon::prelude::*;
+use simd::{Cpu, LANES};
 use std::time::Instant;
 
 const MAX_CHUNK: usize = 256;
@@ -43,7 +46,7 @@ struct Gaps {
 
 /// Tracked labels: the slow level each one is at, and its phase.
 struct Tracking {
-    columns: Vec<usize>,
+    levels: Vec<usize>,
     phases: Vec<C>,
     started: bool,
     gaps: Gaps,
@@ -52,7 +55,7 @@ struct Tracking {
 impl Tracking {
     fn new(n: usize) -> Self {
         Self {
-            columns: (0..n).collect(),
+            levels: (0..n).collect(),
             phases: vec![C::ONE; n],
             started: false,
             gaps: Gaps {
@@ -65,16 +68,14 @@ impl Tracking {
         }
     }
 
-    /// Follows the labels through one step and returns the label of each level.
-    fn advance(&mut self, link: &Link, energies: &[f64], time: f64) -> Vec<usize> {
+    /// Follows the labels through one step.
+    fn advance(&mut self, link: &Link, energies: &[f64], time: f64) {
         let n = energies.len();
-        let mut labels = vec![0; n];
         for l in 0..n {
-            let old = self.columns[l];
+            let old = self.levels[l];
             let new = link.columns[old];
             self.phases[l] *= link.phases[old];
-            self.columns[l] = new;
-            labels[new] = l;
+            self.levels[l] = new;
 
             let mut gap = f64::INFINITY;
             if new > 0 {
@@ -97,7 +98,6 @@ impl Tracking {
             }
         }
         self.started = true;
-        labels
     }
 }
 
@@ -106,53 +106,60 @@ fn prepare_steps(
     p: &Problem,
     t0: usize,
     t1: usize,
-    previous: &Columns,
+    previous: &Matrix,
     tracking: &mut Tracking,
-) -> Result<(Vec<Step>, Columns), String> {
-    let n = p.n;
+) -> Result<(Vec<Step>, Matrix), String> {
+    if t0 == t1 {
+        return Ok((vec![], previous.clone()));
+    }
     let mut slow: Vec<Slow> = (t0..t1)
         .into_par_iter()
-        .map_init(|| vec![C::ZERO; n * n], |h, t| slow_eigenstates(p, t, h))
+        .map_init(
+            || Scratch::new(p.n),
+            |scratch, t| slow_eigenstates(p, t, scratch),
+        )
         .collect::<Result<_, _>>()?;
     let links: Vec<Link> = (0..slow.len())
         .into_par_iter()
         .map(|q| {
-            let old = if q == 0 {
-                previous
-            } else {
-                &slow[q - 1].vectors
-            };
-            link(n, old, &slow[q].vectors)
+            let old = if q == 0 { previous } else { &slow[q - 1].vectors };
+            link(p, old, &slow[q].vectors)
         })
         .collect();
-    let manifolds = |labels: &[usize]| labels.iter().map(|&l| p.manifolds[l]).collect::<Vec<_>>();
-    let mut start = vec![0; n];
-    for (l, &c) in tracking.columns.iter().enumerate() {
-        start[c] = l;
+    // Slow level at each position, from the step before the first one.
+    let at_positions = |tracking: &Tracking| -> Vec<usize> {
+        p.order.labels.iter().map(|&l| tracking.levels[l]).collect()
+    };
+    let mut levels = vec![at_positions(tracking)];
+    for (q, link) in links.iter().enumerate() {
+        tracking.advance(link, &slow[q].energies, p.times[t0 + q]);
+        levels.push(at_positions(tracking));
     }
-    let labels: Vec<Vec<usize>> = links
-        .iter()
-        .enumerate()
-        .map(|(q, link)| tracking.advance(link, &slow[q].energies, p.times[t0 + q]))
-        .collect();
-    // Manifold of each slow level, from the step before the first one.
-    let of_level: Vec<Vec<i64>> = std::iter::once(&start)
-        .chain(&labels)
-        .map(|labels| manifolds(labels))
-        .collect();
     let steps = links
         .into_par_iter()
-        .zip(labels)
         .enumerate()
-        .map_init(
-            || (vec![C::ZERO; n * n], vec![C::ZERO; n]),
-            |(h, y), (q, (link, labels))| {
-                let change = within_manifolds(link.change, &of_level[q + 1], &of_level[q])?;
-                Ok(step(p, t0 + q, &slow[q], change, labels, h, y))
-            },
-        )
+        .map(|(q, link)| step(p, t0 + q, &slow[q], &link.change, &levels[q + 1], &levels[q]))
         .collect::<Result<_, String>>()?;
     Ok((steps, slow.pop().expect("at least one step").vectors))
+}
+
+/// Whether to give every point its own lane, instead of every state.
+///
+/// Compares the time of the busiest thread, in units of one vector of states. Preparing the
+/// matrices of a step takes as long as propagating a few vectors. Eight matrices at a time
+/// take more memory than the fast caches have, unless the blocks are small. The numbers were
+/// fitted to the cases of `benchmarks/bench_rust_backend.py` on a Zen 5 processor.
+fn use_lanes(p: &Problem, points: usize, groups: &[&[i64]], states: usize, threads: usize) -> bool {
+    const PREPARE_LANES: usize = 4;
+    const PREPARE_STATES: usize = 8;
+    let largest_block = p.blocks.iter().map(Vec::len).max().unwrap_or(0);
+    let memory = 1.0 + (largest_block as f64 / 64.0).min(1.0);
+    let packs = points.div_ceil(LANES).div_ceil(threads);
+    let lanes = (packs * (states + PREPARE_LANES)) as f64 * memory;
+    let work = groups.iter().map(|x| (x.len() * states).div_ceil(LANES) + PREPARE_STATES);
+    let largest = work.clone().max().unwrap_or(0);
+    let shared = largest.max(work.sum::<usize>().div_ceil(threads));
+    lanes < shared as f64
 }
 
 fn values<'a, T: Element + Copy>(
@@ -191,14 +198,18 @@ type Output<'py> = (
 ///
 /// Returns the final states (b, s, n), the final tracked eigenvectors (n, n) and the
 /// label gaps: crossings, smallest gap and its time, smallest crossing gap and its time.
+///
+/// `lanes` and `cpu` override how the vectors are used and the instruction set, for tests.
 #[pyfunction]
-#[pyo3(signature = (*, zheevd, threads, tolerance, static_terms, couplings, static_fields,
-    microwaves, times, dt, scales, shifts, time_scales, beating, average_beats, beats, manifolds,
-    pairs, phases, block_of_state, initial_vectors, initial_levels, group_starts, group_points, progress))]
+#[pyo3(signature = (*, zheevd, dsyevd, threads, tolerance, static_terms, couplings, static_fields,
+    microwaves, times, dt, scales, shifts, time_scales, beating, method, beats, manifolds,
+    pairs, real, phases, block_of_state, initial_vectors, initial_levels, group_starts, group_points,
+    progress, lanes=None, cpu=None))]
 #[allow(clippy::too_many_arguments)]
 fn scan<'py>(
     py: Python<'py>,
     zheevd: usize,
+    dsyevd: usize,
     threads: usize,
     tolerance: f64,
     static_terms: PyReadonlyArrayDyn<'py, C>,
@@ -211,10 +222,11 @@ fn scan<'py>(
     shifts: PyReadonlyArrayDyn<'py, f64>,
     time_scales: PyReadonlyArrayDyn<'py, f64>,
     beating: Vec<bool>,
-    average_beats: bool,
+    method: &str,
     beats: PyReadonlyArrayDyn<'py, f64>,
     manifolds: PyReadonlyArrayDyn<'py, i64>,
     pairs: Vec<(i64, i64)>,
+    real: bool,
     phases: Option<PyReadonlyArrayDyn<'py, C>>,
     block_of_state: Vec<usize>,
     initial_vectors: PyReadonlyArrayDyn<'py, C>,
@@ -222,6 +234,8 @@ fn scan<'py>(
     group_starts: Vec<usize>,
     group_points: PyReadonlyArrayDyn<'py, i64>,
     progress: Option<Py<PyAny>>,
+    lanes: Option<bool>,
+    cpu: Option<&str>,
 ) -> PyResult<Output<'py>> {
     let (n, m) = (block_of_state.len(), beating.len());
     let (t, b, s) = (times.len(), time_scales.len(), initial_levels.len());
@@ -232,6 +246,15 @@ fn scan<'py>(
     if pairs.len() != m {
         return invalid("pairs must have one entry for each field");
     }
+    if pairs.iter().any(|x| x.0 >= x.1) {
+        return invalid("a field must connect a lower to a higher manifold");
+    }
+    let method = match method {
+        "frozen" => Method::Frozen,
+        "fourth" => Method::Fourth,
+        "sixth" => Method::Sixth,
+        _ => return invalid("unknown method"),
+    };
     if initial_levels.iter().any(|&k| k >= n) || block_of_state.iter().any(|&k| k >= n) {
         return invalid("level index out of range");
     }
@@ -271,15 +294,8 @@ fn scan<'py>(
         blocks[block].push(state);
     }
     blocks.retain(|block| !block.is_empty());
-    let parts = beating
-        .iter()
-        .enumerate()
-        .flat_map(|(f, &beats)| match beats {
-            true => vec![(f, Half::Raising), (f, Half::Lowering)],
-            false => vec![(f, Half::Both)],
-        })
-        .collect();
-    let p = Problem {
+    let manifolds = values("manifolds", &manifolds, &[n])?;
+    let mut p = Problem {
         n,
         m,
         tolerance,
@@ -287,7 +303,17 @@ fn scan<'py>(
             .chunks_exact(n2)
             .map(|x| sparse(x, n))
             .collect(),
-        couplings: couplings.chunks_exact(n2).map(|x| sparse(x, n)).collect(),
+        // Both triangles of the resonant part have the same polarization.
+        couplings: (0..3 * m)
+            .map(|x| {
+                let (field, axis) = (x / 3, x % 3);
+                let part = |half: usize| {
+                    let start = (field * 6 + half * 3 + axis) * n2;
+                    sparse(&couplings[start..start + n2], n)
+                };
+                [part(0), part(1)].concat()
+            })
+            .collect(),
         static_fields: values("static_fields", &static_fields, &[t, 6])?,
         microwaves: values("microwaves", &microwaves, &[t, m, 4])?,
         times: values("times", &times, &[t])?,
@@ -296,15 +322,10 @@ fn scan<'py>(
         shifts,
         time_scales: values("time_scales", &time_scales, &[b])?,
         beats: values("beats", &beats, &[b, m])?,
-        parts,
-        any_beat: beating.contains(&true),
-        average_beats: average_beats && beating.contains(&true),
-        manifolds: values("manifolds", &manifolds, &[n])?,
-        pairs,
-        phases: phases
-            .as_ref()
-            .map(|g| values("phases", g, &[n]))
-            .transpose()?,
+        beating,
+        method,
+        order: Order::new(manifolds, &pairs),
+        real,
         blocks,
         largest_scales: (0..m)
             .map(|f| (0..b).map(|q| scales[q * m + f].abs()).fold(0.0, f64::max))
@@ -312,80 +333,103 @@ fn scan<'py>(
         shift_low,
         shift_high,
         // SAFETY: the caller checks the published signature.
-        lapack: unsafe { Lapack::new(zheevd, n) }.map_err(PyRuntimeError::new_err)?,
+        lapack: unsafe { Lapack::new(zheevd, dsyevd) }.map_err(PyRuntimeError::new_err)?,
+        cpu: Cpu::detect(cpu).map_err(PyValueError::new_err)?,
     };
+    // Given phases also make the couplings real; the others only the slow Hamiltonian.
+    let phases = match (&phases, real) {
+        (Some(g), true) => values("phases", g, &[n])?.to_vec(),
+        (None, true) => p.find_phases(t / 2).unwrap_or(vec![C::ONE; n]),
+        _ => vec![C::ONE; n],
+    };
+    p.rephase(&phases);
+    let p = p;
     let initial = values("initial_vectors", &initial_vectors, &[n, n])?;
 
     let groups: Vec<&[i64]> = group_starts
         .windows(2)
         .map(|w| &group_points[w[0]..w[1]])
         .collect();
-    let mut previous: Columns = (0..n)
-        .map(|c| {
-            (0..n)
-                .map(|i| (i as u16, initial[i * n + c]))
-                .filter(|x| x.1 != C::ZERO)
-                .collect()
-        })
-        .collect();
+    let mut previous = Matrix::from_fn(n, n, |level, i| {
+        (phases[i].conj() * initial[i * n + level]).conj()
+    });
     // States start as single levels, so their amplitudes in the slow basis are exact.
-    let mut psi: Vec<Vec<C>> = groups
-        .iter()
-        .map(|points| {
-            let width = points.len() * s;
-            let mut psi = vec![C::ZERO; n * width];
-            for column in 0..width {
-                psi[initial_levels[column % s] * width + column] = C::ONE;
-            }
-            psi
-        })
-        .collect();
+    let initial_positions: Vec<usize> =
+        initial_levels.iter().map(|&l| p.order.positions[l]).collect();
+    let lanes = lanes.unwrap_or_else(|| use_lanes(&p, b, &groups, s, threads));
+    let index = |points: &[i64]| points.iter().map(|&q| q as usize).collect::<Vec<_>>();
+    let mut tasks: Vec<Task> = if lanes {
+        let points = index(group_points);
+        points.chunks(LANES).map(|x| Task::new(n, x.to_vec(), &initial_positions, true)).collect()
+    } else {
+        groups.iter().map(|x| Task::new(n, index(x), &initial_positions, false)).collect()
+    };
 
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
     let mut tracking = Tracking::new(n);
-    let (mut t0, mut chunk) = (0, MIN_CHUNK);
-    while t0 < t {
-        let t1 = (t0 + chunk).min(t);
+    let (mut start, mut chunk) = (0, MIN_CHUNK);
+    let mut steps = (0, vec![]); // the first of them, and the steps
+    while start < t || !steps.1.is_empty() {
+        let end = (start + chunk).min(t);
         let clock = Instant::now();
-        previous = py
+        let done = steps.1.len();
+        // The shared work does not depend on the states, so it runs one chunk ahead.
+        let (next, last) = py
             .detach(|| {
                 pool.install(|| {
-                    let (steps, last) = prepare_steps(&p, t0, t1, &previous, &mut tracking)?;
-                    psi.par_iter_mut()
-                        .zip(&groups)
-                        .with_max_len(1)
-                        .try_for_each(|(psi, points)| propagate(&p, &steps, t0, points, s, psi))?;
-                    Ok::<_, String>(last)
+                    let (first, current) = std::mem::take(&mut steps);
+                    let (prepared, propagated) = rayon::join(
+                        || prepare_steps(&p, start, end, &previous, &mut tracking),
+                        || {
+                            tasks
+                                .par_iter_mut()
+                                .with_max_len(1)
+                                .try_for_each(|task| task.propagate(&p, &current, first))
+                        },
+                    );
+                    propagated?;
+                    // Returns the buffers to all threads.
+                    current.into_par_iter().for_each(drop);
+                    prepared
                 })
             })
             .map_err(PyRuntimeError::new_err)?;
         py.check_signals()?;
-        if let Some(progress) = &progress {
-            progress.call1(py, (t1 - t0,))?;
+        if let (Some(progress), true) = (&progress, done > 0) {
+            progress.call1(py, (done,))?;
         }
-        let per_step = clock.elapsed().as_secs_f64() / (t1 - t0) as f64;
-        chunk = ((CHUNK_SECONDS / per_step) as usize).clamp(MIN_CHUNK, MAX_CHUNK);
-        t0 = t1;
+        if done > 0 {
+            let per_step = clock.elapsed().as_secs_f64() / done as f64;
+            chunk = ((CHUNK_SECONDS / per_step) as usize).clamp(MIN_CHUNK, MAX_CHUNK);
+        }
+        steps = (start, next);
+        previous = last;
+        start = end;
     }
 
+    // Row `l` is the final eigenvector with label `l`, before its phase is aligned.
+    let vectors: Vec<Vec<C>> = tracking
+        .levels
+        .iter()
+        .map(|&level| (0..n).map(|i| phases[i] * previous.at(level, i).conj()).collect())
+        .collect();
     let mut final_vectors = vec![C::ZERO; n2];
-    for l in 0..n {
-        for &(i, x) in &previous[tracking.columns[l]] {
-            final_vectors[i as usize * n + l] = x * tracking.phases[l];
+    for (l, vector) in vectors.iter().enumerate() {
+        for (i, x) in vector.iter().enumerate() {
+            final_vectors[i * n + l] = x * tracking.phases[l];
         }
     }
     let mut states = vec![C::ZERO; b * s * n];
-    for (psi, points) in psi.iter().zip(&groups) {
-        let width = points.len() * s;
-        for (c, vector) in previous.iter().enumerate() {
-            for &(i, x) in vector {
-                for (k, &q) in points.iter().enumerate() {
-                    for state in 0..s {
-                        states[(q as usize * s + state) * n + i as usize] +=
-                            psi[c * width + k * s + state] * x;
+    for task in &tasks {
+        for (k, &q) in task.points.iter().enumerate() {
+            for (state, out) in states[q * s * n..(q + 1) * s * n].chunks_exact_mut(n).enumerate() {
+                for (l, vector) in vectors.iter().enumerate() {
+                    let amplitude = task.amplitude(p.order.positions[l], k, state);
+                    for (y, x) in out.iter_mut().zip(vector) {
+                        *y += amplitude * x;
                     }
                 }
             }

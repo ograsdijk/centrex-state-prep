@@ -1,5 +1,7 @@
 //! Graph search for independent blocks, and assignment of eigenvectors to labels.
 
+use crate::matrix::Matrix;
+
 /// Connected components of a symmetric adjacency matrix, each sorted.
 pub fn components(adjacency: &[bool], n: usize) -> Vec<Vec<usize>> {
     let mut seen = vec![false; n];
@@ -31,10 +33,11 @@ pub fn components(adjacency: &[bool], n: usize) -> Vec<Vec<usize>> {
 ///
 /// If every row has its largest overlap in a different column that is the answer.
 /// Otherwise it is found with shortest augmenting paths.
-pub fn assign(overlap: &[f64], n: usize) -> Vec<usize> {
+pub fn assign(overlap: &Matrix) -> Vec<usize> {
+    let n = overlap.rows;
     let best: Vec<usize> = (0..n)
         .map(|i| {
-            let row = &overlap[i * n..(i + 1) * n];
+            let row = overlap.row(i);
             (0..n).fold(0, |m, j| if row[j] > row[m] { j } else { m })
         })
         .collect();
@@ -63,7 +66,7 @@ pub fn assign(overlap: &[f64], n: usize) -> Vec<usize> {
                 if used[j] {
                     continue;
                 }
-                let cost = -overlap[(i0 - 1) * n + j - 1] - u[i0] - v[j];
+                let cost = -overlap.row(i0 - 1)[j - 1] - u[i0] - v[j];
                 if cost < shortest[j] {
                     shortest[j] = cost;
                     way[j] = j0;

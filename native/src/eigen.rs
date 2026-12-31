@@ -1,10 +1,9 @@
-//! Eigensolvers: a small real symmetric one, and LAPACK's `zheevd` from SciPy.
+//! Eigensolvers: a small real symmetric one, and LAPACK's `zheevd` and `dsyevd` from SciPy.
 
 use num_complex::Complex64 as C;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_char;
-use std::sync::OnceLock;
 
 /// QL iterations allowed per eigenvalue. Two or three are normal.
 const MAX_ITERATIONS: usize = 60;
@@ -12,10 +11,10 @@ const MAX_ITERATIONS: usize = 60;
 /// Eigenvalues and eigenvectors of a real symmetric matrix, unsorted.
 ///
 /// Householder reduction followed by implicit QL (EISPACK `tred2` and `tql2`). For the
-/// blocks of up to about 20 states met here it is faster than a LAPACK call. `z` is the
+/// blocks of up to about 12 states it is faster than a LAPACK call. `z` is the
 /// row-major matrix and returns the eigenvectors in its columns; `e` is scratch.
 #[inline(always)]
-pub fn eigh_real(n: usize, z: &mut [f64], d: &mut [f64], e: &mut [f64]) -> Result<(), String> {
+pub fn eigh_columns(n: usize, z: &mut [f64], d: &mut [f64], e: &mut [f64]) -> Result<(), String> {
     let at = |i: usize, j: usize| i * n + j;
     if n == 1 {
         d[0] = z[0];
@@ -177,6 +176,17 @@ pub fn eigh_real(n: usize, z: &mut [f64], d: &mut [f64], e: &mut [f64]) -> Resul
     Ok(())
 }
 
+/// The same with the eigenvectors in the rows, as from LAPACK.
+pub fn eigh_small(n: usize, z: &mut [f64], d: &mut [f64]) -> Result<(), String> {
+    eigh_columns(n, z, d, &mut vec![0.0; n])?;
+    for i in 0..n {
+        for j in 0..i {
+            z.swap(i * n + j, j * n + i);
+        }
+    }
+    Ok(())
+}
+
 /// `zheevd` as published by `scipy.linalg.cython_lapack`: 32-bit integers and no
 /// hidden string lengths.
 type Zheevd = unsafe extern "C" fn(
@@ -195,13 +205,22 @@ type Zheevd = unsafe extern "C" fn(
     *mut i32,
 );
 
-#[derive(Clone, Copy)]
-struct Sizes {
-    work: i32,
-    rwork: i32,
-    iwork: i32,
-}
+/// `dsyevd` from the same place.
+type Dsyevd = unsafe extern "C" fn(
+    *mut c_char,
+    *mut c_char,
+    *mut i32,
+    *mut f64,
+    *mut i32,
+    *mut f64,
+    *mut f64,
+    *mut i32,
+    *mut i32,
+    *mut i32,
+    *mut i32,
+);
 
+/// Work arrays, kept by each thread for each matrix type and size.
 struct Workspace {
     work: Vec<C>,
     rwork: Vec<f64>,
@@ -209,29 +228,33 @@ struct Workspace {
 }
 
 thread_local! {
-    static WORKSPACES: RefCell<HashMap<usize, Workspace>> = RefCell::new(HashMap::new());
+    static WORKSPACES: RefCell<HashMap<(bool, usize), Workspace>> = RefCell::new(HashMap::new());
 }
 
 pub struct Lapack {
     zheevd: Zheevd,
-    sizes: Vec<OnceLock<Sizes>>,
+    dsyevd: Dsyevd,
 }
 
 impl Lapack {
     /// # Safety
-    /// `address` must be SciPy's `zheevd`, which Python checks by its signature.
-    pub unsafe fn new(address: usize, largest: usize) -> Result<Self, String> {
-        if address == 0 {
-            return Err("no address for zheevd".into());
+    /// The addresses must be SciPy's `zheevd` and `dsyevd`; Python checks the signatures.
+    pub unsafe fn new(zheevd: usize, dsyevd: usize) -> Result<Self, String> {
+        if zheevd == 0 || dsyevd == 0 {
+            return Err("no address for a LAPACK routine".into());
         }
         Ok(Self {
-            zheevd: std::mem::transmute::<usize, Zheevd>(address),
-            sizes: (0..=largest).map(|_| OnceLock::new()).collect(),
+            zheevd: std::mem::transmute::<usize, Zheevd>(zheevd),
+            dsyevd: std::mem::transmute::<usize, Dsyevd>(dsyevd),
         })
     }
 
-    fn call(&self, k: usize, a: &mut [C], d: &mut [f64], ws: &mut Workspace, query: bool) -> i32 {
-        assert!(a.len() == k * k && d.len() == k);
+    fn call(&self, k: usize, mut a: Entries, d: &mut [f64], ws: &mut Workspace, query: bool) -> i32 {
+        let size = match &a {
+            Entries::Complex(a) => a.len(),
+            Entries::Real(a) => a.len(),
+        };
+        assert!(size == k * k && d.len() == k);
         let (mut jobz, mut uplo) = (b'V' as c_char, b'U' as c_char);
         let (mut n, mut lda, mut info) = (k as i32, k as i32, 0);
         let length = |size: usize| if query { -1 } else { size as i32 };
@@ -240,52 +263,66 @@ impl Lapack {
         let mut liwork = length(ws.iwork.len());
         // SAFETY: the array lengths are asserted above or passed along.
         unsafe {
-            (self.zheevd)(
-                &mut jobz,
-                &mut uplo,
-                &mut n,
-                a.as_mut_ptr(),
-                &mut lda,
-                d.as_mut_ptr(),
-                ws.work.as_mut_ptr(),
-                &mut lwork,
-                ws.rwork.as_mut_ptr(),
-                &mut lrwork,
-                ws.iwork.as_mut_ptr(),
-                &mut liwork,
-                &mut info,
-            )
+            match &mut a {
+                Entries::Complex(a) => (self.zheevd)(
+                    &mut jobz,
+                    &mut uplo,
+                    &mut n,
+                    a.as_mut_ptr(),
+                    &mut lda,
+                    d.as_mut_ptr(),
+                    ws.work.as_mut_ptr(),
+                    &mut lwork,
+                    ws.rwork.as_mut_ptr(),
+                    &mut lrwork,
+                    ws.iwork.as_mut_ptr(),
+                    &mut liwork,
+                    &mut info,
+                ),
+                Entries::Real(a) => (self.dsyevd)(
+                    &mut jobz,
+                    &mut uplo,
+                    &mut n,
+                    a.as_mut_ptr(),
+                    &mut lda,
+                    d.as_mut_ptr(),
+                    ws.rwork.as_mut_ptr(),
+                    &mut lrwork,
+                    ws.iwork.as_mut_ptr(),
+                    &mut liwork,
+                    &mut info,
+                ),
+            }
         }
         info
     }
 
-    fn sizes(&self, k: usize) -> Sizes {
-        *self.sizes[k].get_or_init(|| {
-            let mut ws = Workspace {
-                work: vec![C::ZERO; 1],
-                rwork: vec![0.0; 1],
-                iwork: vec![0; 1],
-            };
-            let info = self.call(
-                k,
-                &mut vec![C::ZERO; k * k],
-                &mut vec![0.0; k],
-                &mut ws,
-                true,
-            );
-            // At least the documented minimum, whatever the query returns.
-            let (work, rwork, iwork) = (2 * k + k * k, 1 + 5 * k + 2 * k * k, 3 + 5 * k);
-            if info != 0 {
-                return Sizes {
-                    work: work as i32,
-                    rwork: rwork as i32,
-                    iwork: iwork as i32,
-                };
-            }
-            Sizes {
-                work: (ws.work[0].re as i32).max(work as i32),
-                rwork: (ws.rwork[0] as i32).max(rwork as i32),
-                iwork: ws.iwork[0].max(iwork as i32),
+    fn workspace(&self, k: usize, real: bool) -> Workspace {
+        let mut ws = Workspace { work: vec![C::ZERO; 1], rwork: vec![0.0; 1], iwork: vec![0; 1] };
+        // At least the documented minimum, whatever the query returns.
+        let mut sizes = (2 * k + k * k, 1 + 6 * k + 2 * k * k, 3 + 5 * k);
+        let (mut a, mut b) = (vec![C::ZERO; k * k], vec![0.0; k * k]);
+        let entries = if real { Entries::Real(&mut b) } else { Entries::Complex(&mut a) };
+        if self.call(k, entries, &mut vec![0.0; k], &mut ws, true) == 0 {
+            sizes.0 = sizes.0.max(ws.work[0].re as usize);
+            sizes.1 = sizes.1.max(ws.rwork[0] as usize);
+            sizes.2 = sizes.2.max(ws.iwork[0] as usize);
+        }
+        Workspace {
+            work: vec![C::ZERO; sizes.0],
+            rwork: vec![0.0; sizes.1],
+            iwork: vec![0; sizes.2],
+        }
+    }
+
+    fn solve(&self, k: usize, a: Entries, d: &mut [f64]) -> Result<(), String> {
+        let real = matches!(a, Entries::Real(_));
+        WORKSPACES.with(|all| {
+            let mut all = all.borrow_mut();
+            let ws = all.entry((real, k)).or_insert_with(|| self.workspace(k, real));
+            match self.call(k, a, d, ws, false) {
+                0 => Ok(()),
+                info => Err(format!("LAPACK failed for a block of {k} states (info = {info})")),
             }
         })
     }
@@ -295,22 +332,16 @@ impl Lapack {
     /// LAPACK reads the matrix by columns, so it sees the complex conjugate. On return
     /// row `v` of `a` is therefore the complex conjugate of eigenvector `v`.
     pub fn eigh(&self, k: usize, a: &mut [C], d: &mut [f64]) -> Result<(), String> {
-        WORKSPACES.with(|all| {
-            let mut all = all.borrow_mut();
-            let ws = all.entry(k).or_insert_with(|| {
-                let sizes = self.sizes(k);
-                Workspace {
-                    work: vec![C::ZERO; sizes.work as usize],
-                    rwork: vec![0.0; sizes.rwork as usize],
-                    iwork: vec![0; sizes.iwork as usize],
-                }
-            });
-            match self.call(k, a, d, ws, false) {
-                0 => Ok(()),
-                info => Err(format!(
-                    "zheevd failed for a block of {k} states (info = {info})"
-                )),
-            }
-        })
+        self.solve(k, Entries::Complex(a), d)
     }
+
+    /// The same for a real symmetric matrix.
+    pub fn eigh_real(&self, k: usize, a: &mut [f64], d: &mut [f64]) -> Result<(), String> {
+        self.solve(k, Entries::Real(a), d)
+    }
+}
+
+enum Entries<'a> {
+    Complex(&'a mut [C]),
+    Real(&'a mut [f64]),
 }

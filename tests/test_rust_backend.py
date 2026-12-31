@@ -159,6 +159,22 @@ def test_monitor_states_and_storage_options(simulators):
     np.testing.assert_array_equal(bare.psis_final, rust.psis_final)
 
 
+@pytest.fixture
+def native_options(monkeypatch):
+    """Passes options to the extension that `run_microwave_scan` does not have."""
+    options = {}
+    if rust_available():
+        scan = rust_backend._native.scan
+
+        class Native:
+            @staticmethod
+            def scan(**arguments):
+                return scan(**arguments, **options)
+
+        monkeypatch.setattr(rust_backend, "_native", Native)
+    return options
+
+
 @needs_rust
 @pytest.mark.parametrize("velocities", [False, True])
 @pytest.mark.parametrize("name", ["cascade", "rc"])
@@ -169,10 +185,50 @@ def test_threads_do_not_change_results(simulators, name, velocities):
         scan = bench.with_velocities(scan, np.array([170.0, 184.0, 200.0]))
     scan |= dict(N_steps=STEPS[name] // 2)
     one, many = (run(simulator, scan, backend="rust", threads=k) for k in (1, 8))
-    np.testing.assert_array_equal(one.psis_final, many.psis_final)
+    # The number of threads decides how points share vectors, which changes the rounding.
+    np.testing.assert_allclose(one.psis_final, many.psis_final, rtol=0, atol=1e-9)
     np.testing.assert_array_equal(one.V_fin, many.V_fin)
     for key, value in one.label_gaps.items():
         np.testing.assert_array_equal(value, many.label_gaps[key])
+
+
+@needs_rust
+@pytest.mark.parametrize("propagator", ["frozen", "beat_averaged", "beat_averaged_6"])
+@pytest.mark.parametrize("velocities", [False, True])
+@pytest.mark.parametrize("name", ["cascade", "rc"])
+def test_loop_layouts_and_instruction_sets_agree(
+    simulators, native_options, name, velocities, propagator
+):
+    """The same scan with a point or a state in each SIMD lane, on every instruction set."""
+    simulator = simulators(name)
+    # 11 points do not fill the last vector.
+    scan = bench.scan_points(name, 4 if velocities else 11)
+    if velocities:
+        scan = bench.with_velocities(scan, np.array([160.0, 184.0, 205.0]))
+    scan |= dict(N_steps=600)  # fewer make the beat corrections, and so the run times, huge
+    results = []
+    for cpu in ("portable", "avx2", "avx512"):
+        for lanes in (True, False):
+            native_options.update(cpu=cpu, lanes=lanes)
+            try:
+                results.append(run(simulator, scan, backend="rust", propagator=propagator))
+            except ValueError as error:  # an older processor
+                assert "portable" != cpu and cpu in str(error)
+    assert len(results) >= 2
+    for result in results[1:]:
+        # One extension, one set of starting vectors: the amplitudes agree with their phases.
+        np.testing.assert_allclose(result.psis_final, results[0].psis_final, atol=1e-8)
+
+
+@needs_rust
+@pytest.mark.parametrize("lanes", [True, False])
+def test_far_too_long_steps_are_an_error(simulators, native_options, lanes):
+    native_options.update(lanes=lanes)
+    simulator = simulators("cascade")
+    scan = bench.scan_points("cascade", 2)
+    scan["intensity_prefactors"] = scan["intensity_prefactors"] * 1e14
+    with pytest.raises(RuntimeError, match="more steps"):
+        run(simulator, scan, N_steps=20, backend="rust")
 
 
 @needs_rust

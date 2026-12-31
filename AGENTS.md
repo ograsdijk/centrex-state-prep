@@ -39,7 +39,7 @@ CUDA setup (see `src/state_prep_gpu/README.md`).
 invent `ruff`/`black` invocations.
 
 ```bash
-.\.venv\Scripts\python.exe -m pytest        # 775 tests with a CUDA GPU; run files in parallel
+.\.venv\Scripts\python.exe -m pytest        # 821 tests with a CUDA GPU; run files in parallel
 ```
 
 The suite covers scan agreement (shared-slow versus repeated `run()`), the
@@ -212,16 +212,24 @@ the opposite sign, see `MicrowaveField._matrix_element`.
 `run_microwave_scan(..., backend="rust")` runs the time loop in `native/src`:
 
 - `lib.rs` checks the inputs and handles chunks of timesteps, `frame.rs` does the work shared
-  by all points, `propagate.rs` the work per point, `eigen.rs` the eigensolvers.
+  by all points, `propagate.rs` the work per point, `eigen.rs` the eigensolvers of the slow
+  Hamiltonian, `simd.rs` the vector types and `problem.rs` and `matrix.rs` the data.
+- Per point there is no eigensolve: `Series` applies `exp(-i H dt)` to the states with a
+  Chebyshev series, summed until terms are below 1e-13. `use_lanes` picks between vectors of
+  eight points and of eight states. One generic function does both, on every instruction set;
+  the extension's `lanes` and `cpu` arguments force a choice and are only for tests.
+- Amplitudes are stored by tracked label, sorted by `J` (`Order`), so blocks stay in place
+  when levels cross.
 - A change to the physics of the Python loops must be made there too.
   `tests/test_rust_backend.py` compares the two and skips without the extension, so rebuild
   with `scripts/build_native.py` after editing `native/`, with no Python process using it.
 - `build_terms` recognizes customized Hamiltonians by their functions (`standard_field_source`)
   and falls back to Python with a warning. Comparing values at a few times is only a safeguard:
   it misses changes that act in between.
-- Results do not depend on the number of threads. Times of closest approach in `label_gaps`
+- Results depend on the number of threads only by rounding (about 1e-11). Times of closest approach in `label_gaps`
   can differ from Python where a gap is flat to rounding.
-- `zheevd` comes from `scipy.linalg.cython_lapack`. AVX2 is chosen at run time.
+- `zheevd` and `dsyevd` come from `scipy.linalg.cython_lapack`. AVX2 or AVX-512 is chosen at
+  run time.
 
 ### `Simulator.run_microwave_scan(...)`
 
@@ -259,9 +267,10 @@ instead of looping `run()` whenever `H_slow(t)` is identical across points.
   timestep, so the frozen propagator cannot follow it. Raise `N_steps`, or use
   `propagator="beat_averaged"`.
 - `propagator="beat_averaged"` (opt-in; Python and Rust scans, GPU multitone path): fourth-order
-  Magnus step in the beat phase, one eigensolve per step. The same formula is written three
-  times and has to stay equal: `_beat_moments` and `_beat_averaged_hamiltonian` in
-  `simulator.py`, `beat_moments` and `add_commutator` in `native/src/propagate.rs`, and
+  Magnus step in the beat phase, one exponential per step. `"beat_averaged_6"` is the
+  sixth-order version. The same formulas are written more than once and have to stay equal:
+  `_beat_moments` and `_beat_averaged_hamiltonian` (which the GPU path also calls) in
+  `simulator.py`, `beat_moments` and `Average` in `native/src/propagate.rs`, and
   `_beat_moments` in `state_prep_gpu/multitone.py`. `tests/test_beat_averaged.py` compares them.
 - `coupling_tolerance` (default `None`, off) restricts each per-point
   rotating-frame solve to the slow eigenstates the microwaves couple

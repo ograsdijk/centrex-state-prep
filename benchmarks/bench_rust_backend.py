@@ -152,7 +152,7 @@ CASES = {
     "aligned-velocity": ("aligned", 12, 9, 2500),
     "cascade-velocity": ("cascade", 12, 9, 1500),
     "transverse-velocity": ("transverse", 12, 9, 1000),
-    "rc": ("rc", 132, 1, 200),
+    "rc": ("rc", 132, 1, 800),
 }
 
 

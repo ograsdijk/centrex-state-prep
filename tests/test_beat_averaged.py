@@ -1,4 +1,4 @@
-"""`propagator="beat_averaged"`: the beat between tones integrated over each step.
+"""`"beat_averaged"` and `"beat_averaged_6"`: the beat between tones integrated over each step.
 
 References are a closed form, the frozen propagator at short steps, and the other
 backends. The frozen propagator itself must not change.
@@ -21,6 +21,7 @@ from state_prep.simulator import (
 )
 
 needs_rust = pytest.mark.skipif(not rust_available(), reason="Rust extension not built")
+both_orders = pytest.mark.parametrize("propagator", ["beat_averaged", "beat_averaged_6"])
 BACKENDS = ["python", pytest.param("rust", marks=needs_rust)]
 
 
@@ -78,20 +79,26 @@ def assert_same_states(a, b, tolerance=1e-9):
 def test_beat_moments_match_the_integrals():
     s, weight = np.polynomial.legendre.leggauss(60)
     s, weight = s / 2, weight / 2  # a step from -1/2 to 1/2
-    for turn in (0.0, 1e-9, -0.019, 0.0201, 0.5, -3.0, 2 * np.pi, 17.0):
-        mean, first = _beat_moments(turn)
+    # Both sides of the switches between a power series and the closed forms.
+    for turn in (0.0, 1e-9, -0.019, 0.0201, 0.199, -0.201, 0.5, -3.0, 2 * np.pi, 17.0):
+        mean, first, second = _beat_moments(turn)
         wave = np.exp(1j * turn * s)
         assert mean == pytest.approx((weight * wave).sum(), abs=1e-13)
         assert 1j * first == pytest.approx((weight * s * wave).sum(), abs=1e-13)
+        legendre = (3 * (2 * s) ** 2 - 1) / 2
+        assert second == pytest.approx((weight * legendre * wave).sum(), abs=2e-13)
 
 
 def test_effective_hamiltonian_is_hermitian():
     rng = np.random.default_rng(1)
-    a, m = rng.normal(size=(2, 6, 6)) + 1j * rng.normal(size=(2, 6, 6))
-    a, m = a + a.conj().T, m + m.conj().T
+    a, m, q = rng.normal(size=(3, 6, 6)) + 1j * rng.normal(size=(3, 6, 6))
+    a, m, q = a + a.conj().T, m + m.conj().T, q + q.conj().T
     h = _beat_averaged_hamiltonian(a, m, 0.3)
     np.testing.assert_allclose(h, h.conj().T, atol=1e-13)
     np.testing.assert_allclose(h, a + 0.3j * (a @ m - m @ a), atol=1e-13)
+    sixth = _beat_averaged_hamiltonian(a, m, 0.3, q)
+    np.testing.assert_allclose(sixth, sixth.conj().T, atol=1e-12)
+    assert np.abs(sixth - h).max() > 1e-3
 
 
 def _model_error(n_steps, propagator, blocks):
@@ -123,6 +130,13 @@ def test_fourth_order_on_a_closed_form(blocks):
     assert errors[1] < _model_error(16000, "frozen", blocks) / 20
 
 
+@pytest.mark.parametrize("blocks", [True, False])
+def test_sixth_order_on_a_closed_form(blocks):
+    errors = [_model_error(n, "beat_averaged_6", blocks) for n in (4000, 8000)]
+    assert np.log2(errors[0] / errors[1]) > 5.5, errors
+    assert errors[1] < _model_error(8000, "beat_averaged", blocks) / 100
+
+
 @needs_rust
 def test_agrees_with_the_frozen_propagator_at_short_steps(simulator, scan):
     point = {name: values[1:2] for name, values in scan.items()}
@@ -138,45 +152,60 @@ def test_agrees_with_the_frozen_propagator_at_short_steps(simulator, scan):
         frozen = np.abs(populations(propagator="frozen", N_steps=12_001) - exact).max()
     assert new < 5e-3
     assert new < frozen / 10
+    sixth = populations(propagator="beat_averaged_6", N_steps=12_001)
+    assert np.abs(sixth - exact).max() < 5e-3
+    # The two orders converge to the same answer.
+    fourth = populations(N_steps=24_001)
+    sixth = populations(propagator="beat_averaged_6", N_steps=24_001)
+    np.testing.assert_allclose(sixth, fourth, atol=2e-4)
 
 
 @needs_rust
 @pytest.mark.parametrize("options", [{}, {"coupling_tolerance": 1e-8}])
 @pytest.mark.parametrize("velocities", [False, True])
-def test_rust_matches_python(simulator, scan, velocities, options):
+@both_orders
+def test_rust_matches_python(simulator, scan, propagator, velocities, options):
+    options = options | dict(propagator=propagator)
     if velocities:
         options = options | dict(forward_velocities=np.array([150.0, 184.0, 230.0]))
     python = run(simulator, scan, **options)
     rust = run(simulator, scan, backend="rust", **options)
-    assert rust.backend == "rust" and rust.propagator == python.propagator == "beat_averaged"
+    assert rust.backend == "rust" and rust.propagator == python.propagator == propagator
     assert_same_states(python, rust)
     # The option has an effect at this step length.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UnresolvedBeatWarning)
-        frozen = run(simulator, scan, propagator="frozen", **options)
+        frozen = run(simulator, scan, **options | dict(propagator="frozen"))
     assert np.abs((frozen.psis_final.conj() * python.psis_final).sum(-1)).min() < 0.999
 
 
 @needs_rust
-def test_rust_matches_python_with_transverse_fields():
+@both_orders
+def test_rust_matches_python_with_transverse_fields(propagator):
     simulator = simulator_from(bench.rc_setup())
     points = bench.scan_points("rc", 2)
+    options = dict(N_steps=150, propagator=propagator)
     assert_same_states(
-        run(simulator, points, N_steps=150), run(simulator, points, N_steps=150, backend="rust")
+        run(simulator, points, **options), run(simulator, points, backend="rust", **options)
     )
 
 
 @pytest.mark.parametrize("options", [dict(block_eigh=False), dict(workers=2)])
-def test_python_options_agree(simulator, scan, options):
-    assert_same_states(run(simulator, scan), run(simulator, scan, **options))
+@both_orders
+def test_python_options_agree(simulator, scan, propagator, options):
+    options = options | dict(propagator=propagator)
+    assert_same_states(
+        run(simulator, scan, propagator=propagator), run(simulator, scan, **options)
+    )
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("name", ["aligned", "transverse"])
-def test_same_as_frozen_without_a_beat(name, backend):
+@both_orders
+def test_same_as_frozen_without_a_beat(propagator, name, backend):
     simulator = simulator_from(bench.SETUPS[name]())
     points = bench.scan_points(name, 2)
-    new = run(simulator, points, N_steps=100, backend=backend)
+    new = run(simulator, points, N_steps=100, backend=backend, propagator=propagator)
     frozen = run(simulator, points, N_steps=100, backend=backend, propagator="frozen")
     assert new.backend == backend
     np.testing.assert_array_equal(new.psis_final, frozen.psis_final)
@@ -190,14 +219,16 @@ def test_no_warning_for_a_fast_beat(simulator, scan):
         run(simulator, scan, N_steps=100)
 
 
-def test_needs_midpoint_sampling(simulator, scan):
+@both_orders
+def test_needs_midpoint_sampling(simulator, scan, propagator):
     with pytest.raises(ValueError, match="time_sampling"):
-        run(simulator, scan, time_sampling="left")
+        run(simulator, scan, time_sampling="left", propagator=propagator)
 
 
 @pytest.mark.parametrize("velocities", [None, np.array([150.0, 184.0, 230.0])])
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_gpu_code_matches_python(setup, simulator, scan, device, velocities):
+@both_orders
+def test_gpu_code_matches_python(setup, simulator, scan, propagator, device, velocities):
     torch = pytest.importorskip("torch")
     if device == "cuda" and not torch.cuda.is_available():
         pytest.skip("CUDA unavailable")
@@ -210,9 +241,10 @@ def test_gpu_code_matches_python(setup, simulator, scan, device, velocities):
         velocities=velocities, device=device,
     )
     gpu = simulate_batched_multitone_shared_slow(
-        **inputs, propagator="beat_averaged", max_eigh_matrices=16
+        **inputs, propagator=propagator, max_eigh_matrices=16
     ).psi_final.cpu().numpy()
     options = {} if velocities is None else dict(forward_velocities=velocities)
+    options["propagator"] = propagator
     python = run(simulator, scan, **options)
     np.testing.assert_allclose(np.abs((gpu.conj() * python.psis_final).sum(-1)), 1, atol=1e-7)
     with pytest.raises(ValueError, match="propagator"):

@@ -354,7 +354,7 @@ def _propagate_in_blocks(
     dt: np.ndarray,
     groups: Optional[np.ndarray] = None,
     real: bool = False,
-    moments: Sequence[tuple[np.ndarray, np.ndarray]] = (),
+    moments: Sequence[tuple] = (),
 ) -> None:
     """Apply `exp(-i H_b dt_b)` to every scan point, one invariant block at a time.
 
@@ -370,8 +370,9 @@ def _propagate_in_blocks(
     point. Blocks with exactly zero amplitude in every state are skipped, which
     is exact because the blocks are invariant. `real` states that every term is
     exactly real, so the stacks are solved with the real eigensolver. `moments`
-    lists the same kind of terms for `_beat_averaged_hamiltonian`; it needs
-    `groups=None` and must not contain diagonal elements.
+    lists the same kind of terms for `_beat_averaged_hamiltonian`, as `(first, matrix)`
+    or `(first, second, matrix)`; it needs `groups=None` and must not contain diagonal
+    elements.
     """
     dtype = np.float64 if real else np.complex128
     n_rows = diagonal.shape[0]
@@ -402,7 +403,7 @@ def _propagate_in_blocks(
         parts = [
             (c, (matrix.real if real else matrix)[rows, columns]) for c, matrix in terms
         ]
-        moment_parts = [(c, matrix[rows, columns]) for c, matrix in moments]
+        moment_parts = [(c, matrix[rows, columns]) for *c, matrix in moments]
         k = np.arange(size)
         # Bound the stack to roughly 1 MB so large batches stay in cache.
         chunk = max(1, 2**16 // (indices.size * size))
@@ -413,11 +414,12 @@ def _propagate_in_blocks(
                 stack += coefficients[start:stop, None, None, None] * part
             stack[:, :, k, k] += diagonal[start:stop][:, indices]
             if moment_parts:
-                moment = np.zeros_like(stack)
-                for coefficients, part in moment_parts:
-                    moment += coefficients[start:stop, None, None, None] * part
+                first, *second = [
+                    sum(c[order][start:stop, None, None, None] * part for c, part in moment_parts)
+                    for order in range(len(moment_parts[0][0]))
+                ]
                 stack = _beat_averaged_hamiltonian(
-                    stack, moment, dt[start:stop, None, None, None]
+                    stack, first, dt[start:stop, None, None, None], *second
                 )
             values, vectors = np.linalg.eigh(stack)
             if real:  # the states are complex, and mixed-dtype matmul is slow
@@ -635,11 +637,12 @@ def _warn_unresolved_beat(phase_per_step: float, N_steps: int) -> None:
         )
 
 
-def _beat_moments(phase_per_step: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Mean and first moment of `exp(i w s)` over a step centred on `s = 0`.
+def _beat_moments(phase_per_step: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Moments of `exp(i w s)` over a step centred on `s = 0`.
 
-    With `phase_per_step = w dt`, these are the real numbers `a` and `b` in
-    `(1/dt) int exp(i w s) ds = a` and `(1/dt**2) int s exp(i w s) ds = i b`.
+    With `phase_per_step = w dt`, these are the real numbers `a`, `b` and `c` in
+    `(1/dt) int exp(i w s) ds = a`, `(1/dt**2) int s exp(i w s) ds = i b` and
+    `(1/dt) int P2(2 s/dt) exp(i w s) ds = c`, with `P2` the Legendre polynomial.
     """
     x = 0.5 * np.asarray(phase_per_step, dtype=float)
     small = np.abs(x) < 1e-2
@@ -650,18 +653,38 @@ def _beat_moments(phase_per_step: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         x / 6 - x**3 / 60 + x**5 / 1680,
         (np.sin(y) - y * np.cos(y)) / (2 * y**2),
     )
-    return mean, first
+    small = np.abs(x) < 0.1
+    y = np.where(small, 1.0, x)
+    second = np.where(
+        small,
+        -(x**2) / 15 * (1 - x**2 / 14 + x**4 / 504),
+        ((1 - 3 / y**2) * np.sin(y) + 3 / y * np.cos(y)) / y,
+    )
+    return mean, first, second
 
 
-def _beat_averaged_hamiltonian(mean: np.ndarray, moment: np.ndarray, dt) -> np.ndarray:
-    """Effective Hamiltonian of a step, to fourth order in the beat phase.
+def _beat_averaged_hamiltonian(mean, moment, dt, second=None):
+    """Effective Hamiltonian of a step, to fourth or sixth order in its length.
 
     `mean` is `H` averaged over the step and `moment` is
     `(1/dt**2) int (t - t_mid) H(t) dt`. The result is `mean + i dt [mean, moment]`,
     the first two terms of the Magnus series. It is Hermitian.
+
+    With `second`, which is `(1/dt) int P2(2 (t - t_mid)/dt) H(t) dt`, it is the
+    sixth-order form of Blanes, Casas, Oteo and Ros, Physics Reports 470, 151 (2009).
+    Works for NumPy arrays and Torch tensors.
     """
-    product = moment @ mean
-    return mean + 1j * dt * (product.conj().swapaxes(-1, -2) - product)
+
+    def bracket(a, b):  # -i dt [a, b] for Hermitian a and b
+        product = a @ b
+        return -1j * dt * (product - product.conj().swapaxes(-1, -2))
+
+    if second is None:
+        return mean - bracket(mean, moment)
+    a1, a2, a3 = mean - 2.5 * second, 12 * moment, 30 * second
+    b1 = bracket(a1, a2)
+    b2 = bracket(a1, 2 * a3 + b1)
+    return mean + bracket(b1 - 20 * a1 - a3, a2 - b2 / 60) / 240
 
 
 def _split_for_workers(
@@ -838,7 +861,9 @@ def magnus_integral(delta: np.ndarray, dt: float, shift: float = 0.0) -> np.ndar
 #: rotating frame: it integrates their beat phase over the step to fourth order
 #: (`_beat_averaged_hamiltonian`) and still does one eigensolve. Everything else is
 #: frozen at the midpoint, so without beating tones the two are identical.
-PROPAGATORS = ("frozen", "magnus", "beat_averaged")
+#: `"beat_averaged_6"` does the same to sixth order.
+PROPAGATORS = ("frozen", "magnus", "beat_averaged", "beat_averaged_6")
+BEAT_AVERAGED = ("beat_averaged", "beat_averaged_6")
 
 
 def _normalize_propagator(propagator: str) -> str:
@@ -2452,6 +2477,10 @@ class Simulator:
           convergence in `N_steps`. Steps still have to line up with polarization
           switches. Requires `time_sampling="mid"` if tones beat.
 
+          `"beat_averaged_6"` integrates the beat to sixth order instead of fourth.
+          A step costs more, and errors fall faster with `N_steps`, so it pays
+          when the error has to be small; see `NATIVE_PORT_INVESTIGATION.md`.
+
         block_eigh:
             Automatically detect exact invariant Hamiltonian blocks shared by
             every scan point and solve them independently. The detector includes
@@ -2512,8 +2541,9 @@ class Simulator:
               eigenvectors of such a pair are only defined up to a rotation.
 
         backend:
-            `"python"` (default) or `"rust"`. The Rust backend runs the same
-            method on threads in one process and is faster; see the README for
+            `"python"` (default) or `"rust"`. The Rust backend takes the same
+            steps on threads in one process, with a series for the exponential
+            instead of an eigensolve per point. It is faster; see the README for
             timings.
 
             - Final states agree with Python to solver roundoff, not bitwise. As
@@ -2528,7 +2558,7 @@ class Simulator:
 
         threads:
             Threads of the Rust backend; `None` uses one per physical core. The
-            results do not depend on it. Use this instead of `workers`, which is
+            results depend on it only by rounding. Use this instead of `workers`, which is
             for Python only.
         """
         # Validate here, not only in the loops, so a bad name is rejected before
@@ -2539,7 +2569,10 @@ class Simulator:
             if not 0.0 < coupling_tolerance < 1.0:
                 raise ValueError("coupling_tolerance must be None or in (0, 1)")
             if propagator == "magnus":
-                raise ValueError("coupling_tolerance requires propagator='frozen' or 'beat_averaged'")
+                raise ValueError(
+                    "coupling_tolerance requires propagator='frozen', 'beat_averaged' "
+                    "or 'beat_averaged_6'"
+                )
 
         if N_steps < 2:
             raise ValueError("N_steps must be >= 2")
@@ -2646,10 +2679,10 @@ class Simulator:
                     active = active * time_scales
                 phase = max(phase, float(2 * np.pi * step * active.max()))
             _warn_unresolved_beat(phase, N_steps)
-        if multitone_jes and propagator == "beat_averaged" and time_sampling != "mid":
-            raise ValueError("propagator='beat_averaged' requires time_sampling='mid'")
+        if multitone_jes and propagator in BEAT_AVERAGED and time_sampling != "mid":
+            raise ValueError(f"propagator={propagator!r} requires time_sampling='mid'")
         # Without a beat the two are the same.
-        frozen = propagator == "frozen" or (propagator == "beat_averaged" and not multitone_jes)
+        frozen = propagator == "frozen" or (propagator in BEAT_AVERAGED and not multitone_jes)
         if workers != 1 and batch > 1:
             return self._run_microwave_scan_parallel_loky(
                 detunings_hz=det_b,
@@ -2813,7 +2846,8 @@ class Simulator:
                 real_phases=real_phases,
                 rotation=rotation,
                 threads=threads,
-                average_beats=propagator == "beat_averaged",
+                real=real_eigh,
+                propagator="frozen" if frozen else propagator,
             )
         elif multitone_jes:
             component_hams = [
@@ -3060,7 +3094,8 @@ class Simulator:
         real_phases: Optional[np.ndarray],
         rotation: Optional[FieldRotation],
         threads: Optional[int],
-        average_beats: bool = False,
+        real: bool = True,
+        propagator: str = "frozen",
     ):
         """The two batched loops below, run by the Rust extension.
 
@@ -3094,13 +3129,14 @@ class Simulator:
                     beat_fields=beat_fields,
                     manifolds=manifolds,
                     pairs=[(field.Jg, field.Je) for field in self.microwave_fields],
+                    real=real,
                     phases=real_phases,
                     blocks=blocks,
                     initial_vectors=V_solver,
                     initial_levels=levels,
                     tolerance=coupling_tolerance,
                     threads=threads,
-                    average_beats=average_beats,
+                    propagator=propagator,
                     progress=bar.update if progress else None,
                 )
 
@@ -3426,7 +3462,10 @@ class Simulator:
         `drives` is as in `_time_evolve_mu_batched_shared_slow`.
         """
         if coupling_tolerance is not None and propagator == "magnus":
-            raise ValueError("coupling_tolerance requires propagator='frozen' or 'beat_averaged'")
+            raise ValueError(
+                "coupling_tolerance requires propagator='frozen', 'beat_averaged' "
+                "or 'beat_averaged_6'"
+            )
         # `"frozen"` freezes `H` at the sample point and exponentiates that
         # frozen matrix exactly, by eigendecomposition. `"magnus"` integrates `H`
         # across the step and exponentiates by Taylor series. Both are
@@ -3544,11 +3583,12 @@ class Simulator:
                 (field_idx, np.exp(1j * delta_omega * t_sample * velocity_scales))
                 for field_idx, delta_omega in beat_fields
             ] if propagator != "magnus" else []
-            # Mean and first moment of each beat over the step; frozen uses neither.
+            # Moments of each beat over the step; frozen uses none.
             beat_moments = {
                 field_idx: _beat_moments(delta_omega * dt * velocity_scales)
                 for field_idx, delta_omega in beat_fields
-            } if propagator == "beat_averaged" else {}
+            } if propagator in BEAT_AVERAGED else {}
+            orders = 2 if propagator == "beat_averaged_6" else 1
             # The exact propagator freezes the beat at `t_sample` (midpoint
             # sampling, second order). Magnus integrates it across the step
             # instead, and its kernel is anchored at the left endpoint.
@@ -3600,10 +3640,10 @@ class Simulator:
                 for field_idx, phases in beat_phases:
                     scaled = coupling_scales[:, field_idx] * phases
                     if beat_moments:
-                        mean, first = beat_moments[field_idx]
-                        moment = 1j * first * scaled
-                        moments.append((moment, upper_rot[field_idx]))
-                        moments.append((moment.conj(), lower_rot[field_idx]))
+                        mean, first, second = beat_moments[field_idx]
+                        higher = [1j * first * scaled, second * scaled][:orders]
+                        moments.append((*higher, upper_rot[field_idx]))
+                        moments.append((*map(np.conj, higher), lower_rot[field_idx]))
                         scaled = mean * scaled
                     terms.append((scaled, upper_rot[field_idx]))
                     terms.append((scaled.conj(), lower_rot[field_idx]))
@@ -3668,15 +3708,16 @@ class Simulator:
                     H_rot += coupling_scales[b, field_idx] * (
                         upper_rot[field_idx] + lower_rot[field_idx]
                     )
-                moment = np.zeros_like(H_rot) if beat_moments else None
+                higher = [np.zeros_like(H_rot) for _ in range(orders if beat_moments else 0)]
                 for field_idx, phases in beat_phases:
                     phase = phases[b]
                     if beat_moments:
-                        mean, first = (value[b] for value in beat_moments[field_idx])
-                        raising = (
-                            1j * first * coupling_scales[b, field_idx] * phase
-                        ) * upper_rot[field_idx]
-                        moment += raising + raising.conj().T
+                        mean, first, second = (value[b] for value in beat_moments[field_idx])
+                        for total, moment in zip(higher, (1j * first, second)):
+                            raising = (
+                                moment * coupling_scales[b, field_idx] * phase
+                            ) * upper_rot[field_idx]
+                            total += raising + raising.conj().T
                         phase = mean * phase
                     H_rot += coupling_scales[b, field_idx] * (
                         phase * upper_rot[field_idx]
@@ -3684,8 +3725,9 @@ class Simulator:
                     )
                 H_rot.flat[diag_idx] += D
                 H_rot.flat[diag_idx] += shifts[b]
-                if moment is not None:
-                    H_rot = _beat_averaged_hamiltonian(H_rot, moment, dt_point)
+                if higher:
+                    first, *second = higher
+                    H_rot = _beat_averaged_hamiltonian(H_rot, first, dt_point, *second)
 
                 if eig_backend == "zheevd":
                     D_rot, V_rot, info_rot = zheevd(H_rot)

@@ -113,6 +113,66 @@ milliseconds per timestep, five repeats after a warmup:
   rounding. The gaps themselves agree within 0.0003 Hz in the three setups compared.
 - The full test suite passes (705 tests, some skipped by design). Not tested: Linux and macOS.
 
+### A Series Instead Of Eigensolves
+
+Added on 2026-12-31. The table above is from before. The time steps are the same, but the Rust
+loop no longer solves an eigenproblem per point:
+
+- `exp(-i H dt)` is applied to the states with a Chebyshev series, to a tolerance of 1e-13.
+- Eight points, or eight states of one point, share a vector. A simple cost estimate picks one.
+  Portable, AVX2 and AVX-512 versions come from the same source.
+- The slow Hamiltonian is solved as real where basis phases allow it, also if the microwaves
+  are complex.
+- The next steps are prepared while the current ones are propagated.
+
+Milliseconds per step, 8 threads, best of three or four runs, against the committed version:
+
+| Scan | Points | Steps | Before | After | Ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Aligned | 104 / 13 / 1 | 8,000 | 0.127 / 0.043 / 0.034 | 0.041 / 0.019 / 0.016 | 3.1 / 2.3 / 2.1 |
+| Cascade | 104 | 8,000 | 0.150 | 0.055 | 2.7 |
+| Transverse B | 104 / 13 / 1 | 3,000 | 0.791 / 0.245 / 0.161 | 0.118 / 0.071 / 0.060 | 6.7 / 3.5 / 2.7 |
+| RC | 128 | 800 | 8.22 | 1.02 | 8.0 |
+| RC | 13 / 1 | 1,500 | 1.58 / 0.97 | 0.268 / 0.131 | 5.9 / 7.4 |
+| RC, `beat_averaged` | 128 | 600 | 8.61 | 2.35 | 3.7 |
+| Aligned, 12 x 9 velocities | 108 | 4,000 | 0.065 | 0.055 | 1.2 |
+| Cascade, 12 x 9 velocities | 108 | 4,000 | 0.070 | 0.083 | 0.85 |
+| Transverse B, 12 x 9 velocities | 108 | 2,000 | 0.340 | 0.150 | 2.3 |
+| RC, 5 x 9 velocities | 45 | 600 | 4.42 | 0.731 | 6.1 |
+
+- Slower than before: cascade scans with velocities, and cascade scans with fewer than about
+  1,000 steps. Long steps need many terms, and points that differ in velocity no longer share an
+  eigensolve. An eigensolve as a fallback for these was not added.
+- SPA paper, 16 threads, `beat_averaged`, 30,431 steps, 36 states, one run each, with other
+  programs open: AP2 (13 points) 18.1 to 6.9 s, AP1 (99 points) 64 to 29 s.
+- Populations agree with the committed version within 1.2e-8 in those two scans and in 26 smaller
+  configurations. A four-tone scan differs from an integration without the rotating frame
+  by 7e-6, as before.
+
+### Sixth-Order Beat Steps
+
+`propagator="beat_averaged_6"`, opt-in, in Python, Rust and the GPU multitone path. It adds the
+second Legendre moment of the beat and two more commutators (Blanes, Casas, Oteo and Ros, Physics
+Reports 470, 151). AP2 of the SPA paper, largest population error against `beat_averaged_6` with
+97,377 steps:
+
+| Step | Steps | Error | Time, 16 threads |
+| --- | ---: | ---: | ---: |
+| `frozen`, as many steps as the paper | 97,377 | 6.2e-3 | 16.4 s |
+| `beat_averaged` | 30,431 | 6.2e-3 | 6.9 s |
+| `beat_averaged_6` | 24,345 | 1.2e-3 | 6.5 s |
+| `beat_averaged_6` | 30,431 | 3.4e-4 | 8.2 s |
+
+- Closed form: error 1.2e-3 at 4,000 and 1.9e-5 at 8,000 steps, against 7.4e-2 and 5.0e-3 for
+  fourth order.
+- Errors of `beat_averaged` at 24,345 / 36,517 / 48,689 / 73,033 steps: 1.4e-2 / 3.1e-3 / 1.0e-3 /
+  2.1e-4, fourth order. The 3.8e-3 quoted above for 30,435 steps used an earlier reference; frozen
+  and `beat_averaged` have equal errors against either.
+- AP1 has no beating tone, so it gains nothing: 29.6 s.
+- On the GPU it costs about 5-10% more per step (RC example, 32 points).
+- With steps far too long for the beat the correction itself becomes huge, and the Rust loop slow:
+  at 150 steps of the RC example it needs about ten times as many terms.
+
 ### Rotating The Axes With A Transverse B Field
 
 Implemented for both backends in `field_rotation.py`, off with `real_eigh=False`. The table is

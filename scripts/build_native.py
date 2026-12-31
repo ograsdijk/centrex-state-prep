@@ -4,8 +4,8 @@ Needs a Rust compiler (https://rustup.rs). Run from anywhere with the project's 
 
     .venv/Scripts/python.exe scripts/build_native.py
 
-The result runs on any CPU of this type and uses AVX2 if the CPU has it. Extra arguments
-go to cargo, for example `--offline`.
+The result runs on any CPU of this type and uses AVX2 or AVX-512 if the CPU has it. Extra
+arguments go to cargo, for example `--offline`.
 """
 
 import os
