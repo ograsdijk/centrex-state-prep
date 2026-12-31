@@ -117,7 +117,8 @@ For CPU multitone scans using `propagator="magnus"`, oscillatory integrals are
 reused across power points with identical detunings, velocities and beat
 frequencies. This changes neither the integrator nor its timestep requirement.
 The default `propagator="frozen"` remains unchanged. The GPU multitone path
-uses frozen propagation at the supplied sample times; changing integrators or
+uses frozen propagation at the supplied sample times unless `propagator` is
+`"beat_averaged"` or `"beat_averaged_6"`; changing integrators or
 step counts still requires an accuracy comparison for the intended scan.
 
 For scans where the trajectory, fields and slow Hamiltonian are shared across
@@ -143,6 +144,41 @@ result = simulator.run_microwave_scan(
 production-sized scans; see the `run_microwave_scan` docstring for when it helps
 and when it does not.
 
+### Rust backend
+
+`backend="rust"` runs the same scan in compiled code on threads instead of processes:
+
+```python
+result = simulator.run_microwave_scan(..., backend="rust")
+```
+
+Milliseconds per timestep for the whole scan, on a Ryzen 7 9800X3D (8 cores), measured
+with `benchmarks/bench_rust_backend.py` after a warmup:
+
+| Scan | Points | 8 Python workers | 8 Rust threads | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Aligned fields | 100 | 1.487 ± 0.090 | 0.085 ± 0.006 | 17.5x |
+| Aligned cascade | 100 | 1.886 ± 0.271 | 0.146 ± 0.023 | 12.9x |
+| Transverse B | 100 | 2.414 ± 0.098 | 0.256 ± 0.016 | 9.4x |
+| Aligned, 12 settings x 9 velocities | 108 | 1.440 ± 0.099 | 0.091 ± 0.008 | 15.9x |
+| Cascade, 12 x 9 | 108 | 1.672 ± 0.190 | 0.167 ± 0.024 | 10.0x |
+| Transverse B, 12 x 9 | 108 | 1.907 ± 0.200 | 0.258 ± 0.037 | 7.4x |
+| RC leakage example | 132 | 14.116 ± 0.524 | 1.251 ± 0.054 | 11.3x |
+
+It takes the same steps as Python, but applies each step's exponential to the states as a
+series instead of solving an eigenproblem per point. The series is summed to rounding, so
+final states agree with Python to about 1e-8. It needs more terms for longer steps: time per
+step falls as `N_steps` grows. Python stays the default.
+
+The extension has to be built once, which needs a [Rust compiler](https://rustup.rs):
+
+```bash
+uv run python scripts/build_native.py
+```
+
+Magnus, `block_eigh=False`, `eig_backend="numpy"` and customized Hamiltonians run in Python
+with a `RustBackendWarning`. Set the number of threads with `threads`, not `workers`.
+
 `Simulator.run()` and `run_microwave_scan()` automatically detect exact
 Hamiltonian blocks and diagonalize them independently when the detected split
 is substantial. Scans solve equal-size blocks stacked across scan points and
@@ -159,6 +195,20 @@ include them; see `PERFORMANCE_BENCHMARK_RESULTS.md` for the size of the error.
 Runs and scans with beating tones raise `UnresolvedBeatWarning` when `N_steps` is too small
 for the frozen propagator to follow the beat.
 
+For such scans, `run_microwave_scan(..., propagator="beat_averaged")` integrates the beat over
+each step instead of freezing it at the midpoint. It needs fewer steps for the same accuracy, at
+the same cost per step:
+
+- It works with `backend="python"` and `"rust"`, and as `propagator="beat_averaged"` in
+  `state_prep_gpu.simulate_batched_multitone_shared_slow`. `Simulator.run` does not have it.
+- The default stays `"frozen"`. Without beating tones both give identical results.
+- The saving depends on the setup: 2.4-6x in the RC cases tested. Start with about a third of the
+  steps and check convergence; there is no warning for too few steps.
+- `propagator="beat_averaged_6"` integrates the beat to sixth order. A step costs 10-20% more, and
+  the AP2 scan of the SPA paper had about 20 times smaller errors at 30,431 steps.
+- Steps still have to line up with polarization switches.
+- It requires `time_sampling="mid"` (the default) if tones beat.
+
 `run_microwave_scan(..., coupling_tolerance=1e-8)` is an opt-in approximation
 that restricts each scan point's eigensolve to the slow eigenstates the
 microwaves couple appreciably. The slow Hamiltonian is still solved in the full
@@ -173,6 +223,10 @@ eigensolver when the Hamiltonian is exactly real: all fields in the x-z plane, a
 in the y-z plane, or circular light. Other setups, and scans with beating tones,
 use the complex solver automatically. Use `real_eigh=False` to always do so.
 
+If the x-y parts of all fields point along one other direction, for example a tilted
+magnetic field with the other fields along z, scans rotate the axes about z for the solve
+and rotate the results back.
+
 For a cascade using distinct microwave carriers, list fields in low-to-high
 rotational order (for example J = 0 -> 1, then J = 1 -> 2). The rotating-frame
 shift for an upper rung includes the carrier and detuning of every rung below it.
@@ -180,6 +234,22 @@ Fields sharing a carrier define one rotating-frame rung. Distinct carriers on th
 same J transition, such as an RC tone next to SPA2, beat with each other: pass
 `allow_multitone_same_manifold=True` to `run` or `run_microwave_scan` to include them.
 Carriers more than 1 mHz apart count as distinct.
+
+## Microwave polarization
+
+The polarization `p` is in the same axes as the DC fields, and the microwave field is
+`Re(p E exp(-i omega t))`:
+
+- `(1, i, 0)` raises mF by one when J goes up, `(1, -i, 0)` lowers it.
+- A wave travelling along `k` has the phase `exp(+i k . R)`. Only a `p` that depends on
+  position in this way is affected by the choice.
+- `centrex_tlf` writes the field as `exp(+i omega t)`. Take the complex conjugate of a circular
+  polarization when moving it between the packages. Linear polarizations are the same in both.
+
+Up to version 0.3.0 the x component of the microwave field had the wrong sign relative to y, z
+and the DC fields. Polarizations along x, y or z alone and circular light in the x-y plane were
+not affected. Tilted linear polarizations acted as their mirror image: `(1, 1, 0)` as
+`(-1, 1, 0)`. Results with tilted RC tones or backgrounds from before are therefore different.
 
 ## Field component along a microwave beam
 

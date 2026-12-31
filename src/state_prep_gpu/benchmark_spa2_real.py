@@ -151,7 +151,7 @@ def _microwave_base_matrices_np(microwave_fields, *, trajectory, t0: float, n: i
         H_sum = np.zeros((n, n), dtype=np.complex128)
         for k in range(3):
             Hk = np.asarray(mw.H_list[k], dtype=np.complex128)
-            H_sum += p[k] * np.triu(Hk) + np.conj(p[k]) * np.tril(Hk)
+            H_sum += np.conj(p[k]) * Hk
 
         H_base[j] = H_sum
 

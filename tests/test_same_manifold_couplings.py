@@ -102,7 +102,7 @@ def test_gpu_populations_match_in_both_frames(dc_setup, explicit_labels):
             upper = inputs.pop("H_mu_upper_fields")
             del inputs["sample_times"], inputs["beat_angular_frequencies"]
             psi = simulate_batched_scalar_microwaves_shared_slow(
-                **inputs, H_mu_base_fields=upper + upper.mH).psi_final[0]
+                **inputs, H_mu_base_fields=upper).psi_final[0]
             np.testing.assert_allclose(psi.abs().square().cpu().numpy(), expected, atol=1e-5)
 
 

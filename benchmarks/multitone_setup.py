@@ -28,19 +28,17 @@ def prepare_multitone_inputs(setup, detunings, powers, *, steps,
                         magnetic_field=setup['magnetic_field'], t_array=np.r_[mids,grid[-1]])
     e0, b0 = compute_eb_t(trajectory=path, electric_field=setup['electric_field'],
                           magnetic_field=setup['magnetic_field'], t_array=np.array([0.]))
-    # Upper parts with complex envelopes reproduce varying polarization too
+    # Parts with complex envelopes reproduce varying polarization too
     # (switched RC tones); constant-polarization fields keep a single part.
     upper, amplitude, owner = microwave_upper_factors_np(fields, trajectory=path,
                                                          t_array=np.r_[mids,grid[-1]], n=n)
     for j, field in enumerate(fields):
-        component = field.get_H_t_components_func(path.R_t, qn)
+        resonant = field.get_resonant_t_func(path.R_t)
         parts = owner == j
         for i, t in enumerate(mids):
-            actual_u, actual_l = component(float(t))
-            u = np.tensordot(amplitude[i,parts], upper[parts], 1)
-            if not (np.allclose(actual_u, u, atol=1e-10, rtol=1e-12)
-                    and np.allclose(actual_l, u.conj().T, atol=1e-10, rtol=1e-12)):
-                raise ValueError('GPU multitone upper factorization does not reproduce this microwave field')
+            part = np.tensordot(amplitude[i,parts], upper[parts], 1)
+            if not np.allclose(resonant(float(t)), part, atol=1e-10, rtol=1e-12):
+                raise ValueError('GPU multitone factorization does not reproduce this microwave field')
     shifts = build_rotating_frame_shift(fields, qn, detunings, skip_repeated_manifolds=True)[0]
     frequencies = np.zeros_like(detunings, dtype=float)
     references = {}
@@ -77,7 +75,7 @@ def prepare_multitone_inputs(setup, detunings, powers, *, steps,
 
 def make_multitone_torch_runner(setup, *, n_steps, detunings, intensity_prefactors,
         forward_velocities=None, complex_dtype='complex128', slow_eigh_chunk_size=None,
-        rotating_eigh_chunk_size=8, max_eigh_matrices=256):
+        rotating_eigh_chunk_size=8, max_eigh_matrices=256, propagator='frozen'):
     import torch
     from state_prep_gpu import simulate_batched_multitone_shared_slow
     if not torch.cuda.is_available():
@@ -88,5 +86,6 @@ def make_multitone_torch_runner(setup, *, n_steps, detunings, intensity_prefacto
         return simulate_batched_multitone_shared_slow(**inputs, store_every=store_every,
             profile_timings=profile_timings,
             slow_eigh_chunk_size=128 if slow_eigh_chunk_size is None else slow_eigh_chunk_size,
-            rotating_eigh_chunk_size=rotating_eigh_chunk_size, max_eigh_matrices=max_eigh_matrices)
+            rotating_eigh_chunk_size=rotating_eigh_chunk_size, max_eigh_matrices=max_eigh_matrices,
+            propagator=propagator)
     return run, lambda: torch.cuda.synchronize()

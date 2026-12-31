@@ -5,11 +5,25 @@ from operator import index
 from typing import Any, Optional
 
 from ._torch import torch as get_torch
-from ._frame import coupled_states, manifold_labels, rotating_frame_basis
+from ._frame import basis_change, coupled_states, field_couplings, make_drives, manifold_labels
 from ._reorder import reorder_evecs_batched
 from .slow_hamiltonian import BatchedSlowHamiltonianTerms, slow_hamiltonian_batch
 from .simulator import (BatchedSimulationOutput, _as_torch_complex, _normalize_dt,
                         _dt_for_step, _validate_store_every, _new_history, _store_history)
+
+
+def _beat_moments(torch: Any, phase_per_step: Any) -> tuple[Any, Any, Any]:
+    """Tensor version of `state_prep.simulator._beat_moments`."""
+    x = 0.5*phase_per_step
+    small = x.abs() < 1e-2
+    y = torch.where(small, 1., x)
+    mean = torch.where(small, 1-x**2/6+x**4/120, torch.sin(y)/y)
+    first = torch.where(small, x/6-x**3/60+x**5/1680, (torch.sin(y)-y*torch.cos(y))/(2*y**2))
+    small = x.abs() < 0.1
+    y = torch.where(small, 1., x)
+    second = torch.where(small, -x**2/15*(1-x**2/14+x**4/504),
+                         ((1-3/y**2)*torch.sin(y)+3/y*torch.cos(y))/y)
+    return mean, first, second
 
 
 def simulate_batched_multitone_shared_slow(
@@ -29,12 +43,16 @@ def simulate_batched_multitone_shared_slow(
     max_eigh_matrices: int = 256,
     profile_timings: Optional[dict[str, list[float]]] = None,
     profile_step_stride: int = 25,
+    propagator: str = 'frozen',
 ) -> BatchedSimulationOutput:
     """Evolve multitone points sharing one spatial path, with dense eigensolves.
 
     E_t/B_t have shape (T,3), psi0 (B,S,n), H_mu_upper_fields (M,n,n),
     coupling_scales (B,M), D_mu_diag_batch (B,n), and amp_t (T-1,M) or
-    (T-1,B,M). Each lower component is the upper component's adjoint.
+    (T-1,B,M). Only their coupling from the higher to the lower J is used, and its
+    adjoint is added. Give the conjugate polarization in both triangles, as
+    `microwave_upper_factors_np` does; with only the upper triangle, a correction
+    of second order in the J mixing by the DC field is missing.
     Beat angular frequencies (B,M) are in rad/s relative to the selected
     rotating-frame carrier; zero marks a static field. sample_times are
     seconds, shape (T-1,) or (T-1,B), at the actual Hamiltonian samples.
@@ -46,6 +64,11 @@ def simulate_batched_multitone_shared_slow(
     that the DC field creates outside a field's own pair of manifolds are dropped,
     because they rotate at the carrier. It is inferred from the frame shifts when
     omitted; pass zeros to keep every element.
+
+    propagator='beat_averaged' integrates the beat phases over each step to
+    fourth order instead of freezing them, with the same number of eigensolves,
+    and propagator='beat_averaged_6' to sixth order;
+    see `Simulator.run_microwave_scan`. It needs sample_times at step midpoints.
 
     Optional forward velocities scale reference dt and sample_times by
     reference_forward_velocity / speed, preserving the supplied spatial path.
@@ -63,6 +86,10 @@ def simulate_batched_multitone_shared_slow(
     covered steps; tracking/update intervals use profile_step_stride.
     """
     torch = get_torch()
+    if propagator not in ('frozen', 'beat_averaged', 'beat_averaged_6'):
+        raise ValueError("propagator must be 'frozen', 'beat_averaged' or 'beat_averaged_6'")
+    average_beats = propagator != 'frozen'
+    from state_prep.simulator import _beat_averaged_hamiltonian, _warn_unresolved_beat
     device, dtype = terms.Hff.device, terms.Hff.dtype
     for name, value in (('slow_eigh_chunk_size', slow_eigh_chunk_size),
                         ('rotating_eigh_chunk_size', rotating_eigh_chunk_size),
@@ -121,10 +148,10 @@ def simulate_batched_multitone_shared_slow(
         dt_arr = (dt_arr[:,None] if dt_arr.ndim == 1 else dt_arr) * traversal[None]
     elif reference_forward_velocity is not None:
         raise ValueError('reference_forward_velocity requires forward_velocities')
-    phase_per_step = (frequencies.abs() * (scales != 0)).amax(dim=1) * (
-        dt_arr if dt_arr.ndim == 2 else dt_arr[:,None])
-    from state_prep.simulator import _warn_unresolved_beat
-    _warn_unresolved_beat(float(phase_per_step.max()), T)
+    if not average_beats:
+        phase_per_step = (frequencies.abs() * (scales != 0)).amax(dim=1) * (
+            dt_arr if dt_arr.ndim == 2 else dt_arr[:,None])
+        _warn_unresolved_beat(float(phase_per_step.max()), T)
     manifolds = manifold_labels(torch, manifolds, shifts)
     initial_e = e[0] if E0 is None else torch.as_tensor(E0, device=device)
     initial_b = b[0] if B0 is None else torch.as_tensor(B0, device=device)
@@ -156,6 +183,9 @@ def simulate_batched_multitone_shared_slow(
     coupled = coupled_states(torch, manifolds, upper)
     k_n = int(coupled.sum())
     diagonal = torch.arange(k_n, device=device)
+    drives, manifolds = make_drives(torch, manifolds, upper, diagonal=1.)
+    psi_slow = psi @ reference_vectors.conj()
+    old_vectors, old_labels = reference_vectors, manifolds
     for slow_start in range(0, T-1, slow_eigh_chunk_size):
         slow_end = min(slow_start+slow_eigh_chunk_size, T-1)
         stamp = begin()
@@ -172,15 +202,20 @@ def simulate_batched_multitone_shared_slow(
             tracked_energies[k], reference_vectors = energies[0], tracked[0]
             finish('tracking', stamp)
         stamp = begin()
-        frame_vectors, order = rotating_frame_basis(torch, slow_vectors, tracked_energies, manifolds)
+        order = torch.argsort(tracked_energies, dim=-1, stable=True)
         columns = torch.argsort((~coupled[order]).to(torch.int8), dim=-1, stable=True)
         gather = columns[:,None].expand(-1,n,-1)
-        frame_vectors = torch.gather(frame_vectors, -1, gather)[...,:k_n]
         slow_vectors = torch.gather(slow_vectors, -1, gather)
         slow_values = torch.gather(slow_values, -1, columns)
         order = torch.gather(order, -1, columns)
-        rotated_upper = frame_vectors.mH[:,None] @ (upper[None] @ frame_vectors[:,None])
-        del frame_vectors, gather, columns
+        labels = manifolds[order]
+        rotated_upper = field_couplings(torch, drives, slow_vectors[...,:k_n],
+                                        (manifolds, labels[...,:k_n]))
+        changes = basis_change(torch, slow_vectors, labels,
+                               torch.cat((old_vectors[None], slow_vectors[:-1])),
+                               torch.cat((old_labels[None], labels[:-1])))
+        old_vectors, old_labels = slow_vectors[-1].clone(), labels[-1].clone()
+        del gather, columns, labels
         finish('microwave_rotate', stamp, slow_end-slow_start)
         for tile_start in range(slow_start, slow_end, rotating_eigh_chunk_size):
             tile_end = min(tile_start+rotating_eigh_chunk_size, slow_end)
@@ -202,12 +237,25 @@ def simulate_batched_multitone_shared_slow(
                 envelope = amp[tile_start:tile_end]
                 envelope = envelope[:,None] if amp.ndim == 2 else envelope[:,point_start:point_end]
                 weights = scales[None,point_start:point_end] * envelope * torch.exp(1j*phase)
+                if average_beats:
+                    steps = dt_arr[tile_start:tile_end]
+                    steps = steps[:,None] if steps.ndim == 1 else steps[:,point_start:point_end]
+                    mean, first, second = _beat_moments(
+                        torch, steps[:,:,None]*frequencies[None,point_start:point_end])
+                    higher = [1j*first*weights, second*weights]
+                    higher = [torch.einsum('tbm,tmij->tbij', x.to(dtype), rotated_upper[local:local+width])
+                              for x in higher[:2 if propagator == 'beat_averaged_6' else 1]]
+                    first, *second = [x + x.mH for x in higher]
+                    weights = mean*weights
                 matrix = torch.einsum('tbm,tmij->tbij', weights.to(dtype),
                                       rotated_upper[local:local+width])
                 matrix = matrix + matrix.mH
                 energies = (slow_values[local:local+width,None]
                             + shifts[point_start:point_end][:,order[local:local+width]].transpose(0,1))
                 matrix[:,:,diagonal,diagonal] += energies[...,:k_n]
+                if average_beats:
+                    matrix = _beat_averaged_hamiltonian(matrix, first, steps[:,:,None,None], *second)
+                    del higher, first, second
                 values, vectors = torch.linalg.eigh(matrix.reshape(-1,k_n,k_n))
                 rot_values[:,point_start:point_end,:k_n] = values.reshape(width,-1,k_n)
                 rot_values[:,point_start:point_end,k_n:] = energies[...,k_n:].real
@@ -219,17 +267,19 @@ def simulate_batched_multitone_shared_slow(
                 k = local+offset
                 v = slow_vectors[k]
                 stamp = begin() if step % profile_step_stride == 0 else None
-                state = psi @ v.conj()
+                state = psi_slow @ changes[k].T
                 state[...,:k_n] = state[...,:k_n] @ rot_vectors[offset].conj()
                 phases = torch.exp(-1j*rot_values[offset]*_dt_for_step(dt_arr,step))
                 state *= phases[:,None]
                 state[...,:k_n] = state[...,:k_n] @ rot_vectors[offset].mT
-                psi = state @ v.T
-                cursor = _store_history(history, history_indices, cursor, step+1, psi)
+                psi_slow = state
+                if history is not None:
+                    cursor = _store_history(history, history_indices, cursor, step+1, state @ v.T)
                 finish('state_update', stamp)
             # Release previous-tile views before constructing the next tile.
             del rot_values, rot_vectors, phases, state, v
-        del slow_values, slow_vectors, rotated_upper
+        del slow_values, slow_vectors, rotated_upper, changes
+    psi = psi_slow @ old_vectors.T
     if profile_timings is not None:
         torch.cuda.synchronize(device)
         profile_timings.clear()

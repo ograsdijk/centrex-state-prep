@@ -47,7 +47,7 @@ def _run_cpu(propagator, beat, frame_offset, n_steps=40_000):
     return np.abs(psis[0]) ** 2
 
 
-@pytest.mark.parametrize("propagator", ["frozen", "magnus"])
+@pytest.mark.parametrize("propagator", ["frozen", "magnus", "beat_averaged", "beat_averaged_6"])
 def test_cpu_multitone_beat_is_frame_invariant(propagator):
     static = _run_cpu(propagator, 0.0, 0.0)
     beating = _run_cpu(propagator, W, W)

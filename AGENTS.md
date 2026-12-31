@@ -28,6 +28,7 @@ Windows; shell examples below are PowerShell.
 ```powershell
 uv sync                                   # install deps from uv.lock
 uv pip install -e .                       # editable install of the package
+.\.venv\Scripts\python.exe scripts\build_native.py   # optional Rust backend, needs cargo
 .\.venv\Scripts\python.exe <script.py>    # run anything in the venv
 ```
 
@@ -38,7 +39,7 @@ CUDA setup (see `src/state_prep_gpu/README.md`).
 invent `ruff`/`black` invocations.
 
 ```bash
-.\.venv\Scripts\python.exe -m pytest        # 618 tests with a CUDA GPU; run files in parallel
+.\.venv\Scripts\python.exe -m pytest        # 821 tests with a CUDA GPU; run files in parallel
 ```
 
 The suite covers scan agreement (shared-slow versus repeated `run()`), the
@@ -116,7 +117,12 @@ Every benchmark writes JSON with `benchmark`, `generated_at`, `environment`,
   `calculate_microwave_power`, and setters `set_frequency/set_position/set_power`.
 - `intensity_profiles.py` — `GaussianBeam`, `BesselGaussianBeam`,
   `MeasuredBeam`, `BackgroundField`, all implementing `I_R(R)` / `E_R(R)`.
-- `simulator.py` — the engine (~3.7k lines). `Simulator`, `SimulationResult`,
+- `field_rotation.py` — rotates the axes about z when that makes the Hamiltonian real. Used by
+  both scan backends, off with `real_eigh=False`.
+- `rust_backend.py` — prepares the inputs of `backend="rust"` and calls the extension
+  `state_prep._native`. `field_sampling.py` evaluates the built-in beams on arrays for it.
+  The Rust sources are in `native/` (`rust/` holds old untracked spikes).
+- `simulator.py` — the engine (~3.9k lines). `Simulator`, `SimulationResult`,
   `MicrowaveScanResult`, and `limit_blas_threads`. See below.
 - `scans.py` — `scan_grid` builds the `(B, M)` detuning and prefactor arrays,
   including the case where a physically fixed source stays at zero detuning
@@ -188,6 +194,43 @@ final-only or monitor-only storage; benchmark numbers are in
 `monitor_states` are mapped to the nearest eigenstate at t=0 (max overlap with
 `V_ini`) and then tracked adiabatically — they are *not* fixed basis states.
 
+### Microwave polarization convention
+
+The microwave field is `Re(p E exp(-i omega t))` in the axes of the DC fields. `H_list` holds
+the x, y and z couplings of a true vector; the upper triangle (lower J on the left) gets
+`conj(p)` and the lower triangle `p`. That is `get_H_t_func`, for bare J states. Between
+states mixed by the DC field the solvers need the part that oscillates as `exp(+i omega t)`,
+`get_resonant_t_func`, with `conj(p)` in both triangles; the GPU matrices hold that part.
+The convention is written out in `MicrowaveField`,
+`state_prep_gpu/microwave_factors.py`, `rust_backend.build_terms` and the plotter, so change them
+together. `tests/test_microwave_vector.py` checks it against angular momentum operators, the
+Stark Hamiltonian and Maxwell's equations. The dipole elements of `centrex_tlf` count y with
+the opposite sign, see `MicrowaveField._matrix_element`.
+
+### Rust backend
+
+`run_microwave_scan(..., backend="rust")` runs the time loop in `native/src`:
+
+- `lib.rs` checks the inputs and handles chunks of timesteps, `frame.rs` does the work shared
+  by all points, `propagate.rs` the work per point, `eigen.rs` the eigensolvers of the slow
+  Hamiltonian, `simd.rs` the vector types and `problem.rs` and `matrix.rs` the data.
+- Per point there is no eigensolve: `Series` applies `exp(-i H dt)` to the states with a
+  Chebyshev series, summed until terms are below 1e-13. `use_lanes` picks between vectors of
+  eight points and of eight states. One generic function does both, on every instruction set;
+  the extension's `lanes` and `cpu` arguments force a choice and are only for tests.
+- Amplitudes are stored by tracked label, sorted by `J` (`Order`), so blocks stay in place
+  when levels cross.
+- A change to the physics of the Python loops must be made there too.
+  `tests/test_rust_backend.py` compares the two and skips without the extension, so rebuild
+  with `scripts/build_native.py` after editing `native/`, with no Python process using it.
+- `build_terms` recognizes customized Hamiltonians by their functions (`standard_field_source`)
+  and falls back to Python with a warning. Comparing values at a few times is only a safeguard:
+  it misses changes that act in between.
+- Results depend on the number of threads only by rounding (about 1e-11). Times of closest approach in `label_gaps`
+  can differ from Python where a gap is flat to rounding.
+- `zheevd` and `dsyevd` come from `scipy.linalg.cython_lapack`. AVX2 or AVX-512 is chosen at
+  run time.
+
 ### `Simulator.run_microwave_scan(...)`
 
 Keyword-only. Reuses one shared slow-Hamiltonian diagonalization across all scan
@@ -206,22 +249,36 @@ instead of looping `run()` whenever `H_slow(t)` is identical across points.
   fallback, so keep `workers=1` there. `workers=1` never enters the loky path at
   all.
 - Microwave couplings within one J manifold, or between manifolds a tone does not
-  drive, are dropped (`_rotating_frame_basis`; `_frame.py` on the GPU). The DC field
-  creates them, but they rotate at the carrier. `tests/test_same_manifold_couplings.py`
-  guards this by describing one tone in two rotating frames.
+  drive, are dropped (`_Drive.coupling`; `field_couplings` in `_frame.py` on the GPU;
+  `frame.rs`). The DC field creates them, but they rotate at the carrier.
+  `tests/test_same_manifold_couplings.py` guards this by describing one tone in two
+  rotating frames. The elements that are kept use the complete eigenvectors.
+- States stay in the slow eigenbasis between steps. The change of basis (`_basis_change`,
+  `basis_change`, `within_manifolds`) keeps only elements within one J manifold: links to
+  other J rotate at the carrier too, and applied once per step they would act as a false
+  resonant drive wherever the DC field changes. Never go back to the bare basis within the
+  loop, as `psi @ V.T` and then `@ V_next.conj()` puts them back.
+  `tests/test_dressed_couplings.py` compares both points with exact results.
 - `block_eigh=True` also keeps J manifolds without microwave coupling out of the
   per-point solves. That is exact and works for any DC field direction.
 - Velocity scans keep points with identical microwave settings on one worker
   (`_split_for_workers`) and rotate their states together.
 - `UnresolvedBeatWarning`: the beat between tones advances more than 2 rad per
-  timestep, so the frozen propagator cannot follow it. Raise `N_steps`.
+  timestep, so the frozen propagator cannot follow it. Raise `N_steps`, or use
+  `propagator="beat_averaged"`.
+- `propagator="beat_averaged"` (opt-in; Python and Rust scans, GPU multitone path): fourth-order
+  Magnus step in the beat phase, one exponential per step. `"beat_averaged_6"` is the
+  sixth-order version. The same formulas are written more than once and have to stay equal:
+  `_beat_moments` and `_beat_averaged_hamiltonian` (which the GPU path also calls) in
+  `simulator.py`, `beat_moments` and `Average` in `native/src/propagate.rs`, and
+  `_beat_moments` in `state_prep_gpu/multitone.py`. `tests/test_beat_averaged.py` compares them.
 - `coupling_tolerance` (default `None`, off) restricts each per-point
   rotating-frame solve to the slow eigenstates the microwaves couple
   appreciably: a coupling is dropped when `|C_ij| <= tol * |d_i - d_j|` for
   every scan point, and states left uncoupled only acquire a phase. The slow
   solve stays full size, so this is not a basis truncation. It is approximate
-  (unlike `block_eigh`), works with non-collinear fields, needs
-  `propagator="frozen"`, and also covers the multitone path, where it is the
+  (unlike `block_eigh`), works with non-collinear fields, does not
+  support `propagator="magnus"`, and also covers the multitone path, where it is the
   only way to split the solve once a mixed-polarization tone merges the exact
   blocks. With
   `workers > 1` results agree with serial to the tolerance, not bitwise.
@@ -246,7 +303,9 @@ Flat and array-based on purpose — it does *not* consume `state_prep` objects.
 - `simulator.py` — `simulate_batched(...)` plus dense-microwave,
   scalar-envelope, compact-microwave, and shared-slow scan variants.
 - `multitone.py` — shared-slow scan with several carriers on one J manifold.
-- `_frame.py` — J manifold assignment of slow eigenvectors; which states are driven.
+- `_frame.py` — J manifold assignment of slow eigenvectors, which states are driven, and the
+  couplings and change of basis between dressed states. `simulate_batched` gets its fields
+  already summed (`H_mu_t`) and so leaves out the coupling through J admixtures.
 - `_blocks.py` — exact block detection and block eigensolves.
 - `_reorder.py` — batched eigenvector reordering on GPU.
 - `_torch.py` — lazy PyTorch import. PyTorch is never imported at package

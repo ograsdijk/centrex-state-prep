@@ -99,7 +99,7 @@ class Polarization:
 
         # Scale polarization vector appropriately
         if k != 0:
-            p_long = div / (1j * k)
+            p_long = -div / (1j * k)
 
         else:
             p_long = 0
@@ -143,7 +143,7 @@ class BeamPolarization:
     Polarization of a beam of finite width, with its field component along the beam.
 
     A beam that gets weaker along its polarization must have a component along k, because
-    div E = 0. For the main field E and polarization p this is `(p . grad E) / (i k E)`
+    div E = 0. For the main field E and polarization p this is `i (p . grad E) / (k E)`
     relative to the local main field: 90 degrees out of phase, zero at the beam centre and
     opposite on its two sides. It is of first order in 1 / (k * beam width). For a Gaussian
     beam of 10.8 mm it is within 3% of the exact value at 26.7 GHz, and within 14% (too
@@ -204,7 +204,7 @@ class BeamPolarization:
             [(ip.E_R(R + d) - ip.E_R(R - d)) / step for d in step / 2 * np.eye(3)]
         )
         k = 2 * np.pi * freq / constants.c
-        p_long = self.f_long * (p_lab @ gradient) / (1j * k * E)
+        p_long = self.f_long * -(p_lab @ gradient) / (1j * k * E)
         return p_main + p_long * (self.lab_to_solver @ self.k_vec)
 
 
@@ -254,6 +254,7 @@ class MicrowaveField:
         R_t: Callable,
         QN: List[centrex_tlf.states.UncoupledBasisState],
         cache: Optional[dict] = None,
+        azimuth: float = 0.0,
     ) -> Callable:
         """
         Returns a function that gives Hamiltonian for the microwave field as a
@@ -262,6 +263,13 @@ class MicrowaveField:
         `cache` is an optional dict in which the field amplitude and polarization
         are kept per sampled time. Pass the same dict when the same times are
         evaluated again; use a new one if the field or trajectory changes.
+
+        The field is `Re(p E exp(-i omega t))`, so the elements that raise J (lower
+        triangle) contain `p` and those that lower it contain its complex conjugate.
+        A travelling wave has the phase `exp(+i k . R)`, and (1, i, 0) raises mF by one
+        when J goes up.
+
+        `azimuth` gives the Hamiltonian in axes rotated about z by that angle.
         """
         # Find the electric field due to the microwaves as a function of time
         E_mu_t = lambda t: self.intensity.E_R(R_t(t))
@@ -271,6 +279,8 @@ class MicrowaveField:
         p_mu_t = lambda t: self.polarization.p_R(R_t(t), self.intensity, self.muW_freq)
         self.p_t = p_mu_t
         sample = _field_sampler(E_mu_t, p_mu_t, cache)
+        if azimuth:
+            from .field_rotation import rotate_about_z
 
         # Find upper and lower triangular parts of coupling matrices
         Hu_x, Hu_y, Hu_z = tuple([np.triu(H) for H in self.H_list])
@@ -278,11 +288,47 @@ class MicrowaveField:
 
         def H_t(t: float) -> np.ndarray:
             E, p = sample(t)
+            if azimuth:
+                p = rotate_about_z(p, azimuth)
             pd = p.conj()
 
             return (2 * np.pi * XConstants.D_TlF * E / 2) * (
-                (p[0] * Hu_x + p[1] * Hu_y + p[2] * Hu_z)
-                + (pd[0] * Hl_x + pd[1] * Hl_y + pd[2] * Hl_z)
+                (pd[0] * Hu_x + pd[1] * Hu_y + pd[2] * Hu_z)
+                + (p[0] * Hl_x + p[1] * Hl_y + p[2] * Hl_z)
+            )
+
+        return H_t
+
+    def get_resonant_t_func(
+        self,
+        R_t: Callable,
+        cache: Optional[dict] = None,
+        azimuth: float = 0.0,
+    ) -> Callable:
+        """
+        Returns the part of the field Hamiltonian that oscillates as exp(+i omega t).
+
+        It has the conjugate polarization in both triangles, so it is not Hermitian for
+        a complex polarization; its adjoint is the exp(-i omega t) part. Between bare
+        states only the upper triangle is near resonance, as in `get_H_t_func`. States
+        that the DC field mixes also need the lower triangle: a small admixture of the
+        higher J in the lower state, and of the lower J in the higher state, is driven
+        at the same frequency. `cache` and `azimuth` are as in `get_H_t_func`.
+        """
+        E_mu_t = lambda t: self.intensity.E_R(R_t(t))
+        p_mu_t = lambda t: self.polarization.p_R(R_t(t), self.intensity, self.muW_freq)
+        sample = _field_sampler(E_mu_t, p_mu_t, cache)
+        H_x, H_y, H_z = self.H_list
+        if azimuth:
+            from .field_rotation import rotate_about_z
+
+        def H_t(t: float) -> np.ndarray:
+            E, p = sample(t)
+            if azimuth:
+                p = rotate_about_z(p, azimuth)
+            pd = p.conj()
+            return (2 * np.pi * XConstants.D_TlF * E / 2) * (
+                pd[0] * H_x + pd[1] * H_y + pd[2] * H_z
             )
 
         return H_t
@@ -315,8 +361,8 @@ class MicrowaveField:
             E, p = sample(t)
             pd = p.conj()
             prefactor = 2 * np.pi * XConstants.D_TlF * E / 2
-            upper = prefactor * (p[0] * Hu_x + p[1] * Hu_y + p[2] * Hu_z)
-            lower = prefactor * (pd[0] * Hl_x + pd[1] * Hl_y + pd[2] * Hl_z)
+            upper = prefactor * (pd[0] * Hu_x + pd[1] * Hu_y + pd[2] * Hu_z)
+            lower = prefactor * (p[0] * Hl_x + p[1] * Hl_y + p[2] * Hl_z)
             return upper, lower
 
         return H_components_t
@@ -380,9 +426,11 @@ class MicrowaveField:
         Angular matrix element between the two states, in either order.
 
         With circular polarization <1|d.p|2> and <2|d.p|1> differ. The Hamiltonian
-        in `get_H_t_func` uses p with the lower J on the left, so do the same here.
+        in `get_H_t_func` has conj(p) with the lower J on the left. centrex_tlf counts
+        the y component with the opposite sign there.
         """
         lower, upper = sorted((state1, state2), key=lambda state: state.largest.J)
+        pol_vec = np.conj(pol_vec) * np.array([1, -1, 1])
         return calculate_ED_ME_mixed_state(
             lower.transform_to_coupled(), upper.transform_to_coupled(), pol_vec=pol_vec
         )
@@ -473,8 +521,8 @@ class MicrowaveField:
 def make_H_mu(J1, J2, QN, pol_vec=np.array((0, 0, 1))):
     """
     Function that generates Hamiltonian for microwave transitions between J1 and J2 (all hyperfine states) for given
-    polarization of microwaves. Rotating wave approximation is applied implicitly by only taking the exp(+i*omega*t) part
-    of the cos(omgega*t) into account
+    polarization of microwaves: <i|d.p|j> in units of the dipole moment, with d the same vector as in the Stark
+    Hamiltonian (up to one overall sign)
 
     inputs:
     J1 = J of the lower rotational state being coupled
@@ -565,7 +613,7 @@ def calculate_microwave_ME(state1, state2, reduced=False, pol_vec=np.array((0, 0
         prefactor = 0
         for p in range(-1, 2):
             prefactor += (
-                (-1) ** (p - mJ) * p_vec[-p] * threej_f(J, 1, Jprime, -mJ, -p, mJprime)
+                (-1) ** (p - mJ) * p_vec[p] * threej_f(J, 1, Jprime, -mJ, -p, mJprime)
             )
 
         return prefactor * M_r

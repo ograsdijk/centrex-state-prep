@@ -13,7 +13,7 @@ def _samples(setup, steps=400):
 def _reconstruct_error(fields, trajectory, qn, t_array, base, amp, owner):
     worst = 0.0
     for j, field in enumerate(fields):
-        ham = field.get_H_t_func(trajectory.R_t, qn)
+        ham = field.get_resonant_t_func(trajectory.R_t)
         parts = owner == j
         for i, t in enumerate(t_array[:-1]):
             actual = ham(float(t))
@@ -50,7 +50,7 @@ def test_switching_polarization_is_reproduced_by_parts(spa2_setup):
     t_array = _samples(spa2_setup)
     base, amp, owner = microwave_factors_np(fields, trajectory=trajectory, t_array=t_array, n=len(qn))
     assert (owner == 0).sum() == 1
-    assert 1 < (owner == 1).sum() <= 6
+    assert 1 < (owner == 1).sum() <= 3
     # A single base matrix cannot represent this field; the parts must.
     single = microwave_base_matrices_np([field], trajectory=trajectory, t0=float(t_array[0]), n=len(qn))
     single_amp = microwave_amp_t_np([field], trajectory=trajectory, t_array=t_array)
@@ -59,7 +59,7 @@ def test_switching_polarization_is_reproduced_by_parts(spa2_setup):
 
 
 def test_upper_factors_reproduce_static_and_switching_fields(spa2_setup):
-    """Multitone GPU input: w U + conj(w) U^H must equal the field at every sample."""
+    """Multitone GPU input: the raising half and its adjoint must give the field at every sample."""
     from state_prep.microwaves import MicrowaveField, Polarization
 
     main = spa2_setup["microwave_fields"][0]
@@ -77,12 +77,10 @@ def test_upper_factors_reproduce_static_and_switching_fields(spa2_setup):
     upper, amp, owner = microwave_upper_factors_np(fields, trajectory=trajectory, t_array=t_array, n=len(qn))
     assert (owner == 0).sum() == 1
     assert 1 < (owner == 1).sum() <= 3
-    worst = 0.0
+    assert _reconstruct_error(fields, trajectory, qn, t_array, upper, amp, owner) < 1e-12
+    # Between bare states the raising half is the upper triangle of the field Hamiltonian.
     for j, f in enumerate(fields):
-        ham = f.get_H_t_func(trajectory.R_t, qn)
-        parts = owner == j
-        for i, t in enumerate(t_array[:-1]):
-            u = np.tensordot(amp[i, parts], upper[parts], 1)
-            actual = ham(float(t))
-            worst = max(worst, np.abs(u + u.conj().T - actual).max() / max(np.abs(actual).max(), 1e-300))
-    assert worst < 1e-12
+        ham, parts = f.get_H_t_func(trajectory.R_t, qn), owner == j
+        for i, t in enumerate(t_array[:-1:20]):
+            raising = np.triu(np.tensordot(amp[20 * i, parts], upper[parts], 1))
+            np.testing.assert_allclose(raising + raising.conj().T, ham(float(t)), atol=1e-9)

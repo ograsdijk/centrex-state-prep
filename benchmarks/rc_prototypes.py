@@ -121,8 +121,8 @@ def make_gpu_runner(setup, detunings, powers, *, steps, full_chunk=0, velocities
     for j, field in enumerate(fields):
         component = field.get_H_t_components_func(path.R_t, qn)
         pol = np.asarray(field.p_t(float(mids[0])), dtype=complex)
-        u = sum(pol[axis]*np.triu(field.H_list[axis]) for axis in range(3))
-        l = sum(pol[axis].conj()*np.tril(field.H_list[axis]) for axis in range(3))
+        u = sum(pol[axis].conj()*np.triu(field.H_list[axis]) for axis in range(3))
+        l = sum(pol[axis]*np.tril(field.H_list[axis]) for axis in range(3))
         if not np.allclose(l, u.conj().T, atol=1e-12, rtol=1e-12):
             raise ValueError('Nonadjoint microwave components')
         # Verify factorization at every propagated spatial sample, including

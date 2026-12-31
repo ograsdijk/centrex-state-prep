@@ -76,6 +76,7 @@ from .magnetic_fields import MagneticField
 from .microwaves import SPB_AXES, BeamPolarization, MicrowaveField, Polarization
 from .plotters import CouplingPlotter
 from .scans import SCAN_STORAGE_DEFAULTS, scan_grid
+from .rust_backend import RustBackendWarning, rust_available
 from .simulator import (
     MicrowaveScanResult,
     SimulationResult,
@@ -142,6 +143,8 @@ __all__ = [
     "MicrowaveScanResult",
     "RepeatedInitialStateWarning",
     "UnresolvedBeatWarning",
+    "RustBackendWarning",
+    "rust_available",
     "limit_blas_threads",
     "build_time_grid",
     "field_variation_density",

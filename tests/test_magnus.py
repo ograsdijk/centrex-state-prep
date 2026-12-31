@@ -153,7 +153,7 @@ def test_multitone_accepts_magnus_and_matches_the_exact_path(
     assert np.allclose(probabilities.sum(axis=-1), 1.0, atol=1e-10)
 
 def test_bad_propagator_is_rejected(simulator, detunings):
-    with pytest.raises(ValueError, match=r"one of \('frozen', 'magnus'\)"):
+    with pytest.raises(ValueError, match=r"one of \('frozen', 'magnus', 'beat_averaged'"):
         scan(simulator, detunings, propagator="bogus")
 
 
