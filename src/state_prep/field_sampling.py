@@ -6,6 +6,7 @@ position at a time, so any field that works in a Python scan works here too.
 """
 
 import numpy as np
+from centrex_tlf.utils.rabi import intensity_to_electric_field
 from scipy import constants
 
 from .intensity_profiles import BackgroundField, GaussianBeam, Intensity
@@ -38,7 +39,7 @@ def beam_amplitude(intensity: Intensity, R: np.ndarray) -> np.ndarray:
         )
     else:
         return np.array([float(intensity.E_R(r)) for r in R])
-    return np.sqrt(2 * power_density / (constants.c * constants.epsilon_0)) / 100
+    return intensity_to_electric_field(power_density) / 100
 
 
 def _amplitude_gradient(intensity: Intensity, R: np.ndarray) -> np.ndarray:

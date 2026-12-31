@@ -1,13 +1,12 @@
 """The SPB field files were pickled with an older scipy; they must still load."""
 
-import pickle
-
 import numpy as np
 import pytest
 
 from state_prep.electric_fields import (
     E_SPB_from_pickle,
     E_SPB_from_pickle_old,
+    _load_interpolators,
     efield_dir,
 )
 
@@ -18,9 +17,8 @@ FILES = sorted(
 
 @pytest.mark.parametrize("name", FILES)
 def test_spb_field_matches_its_tabulated_points(name):
-    with open(efield_dir / name, "rb") as f:
-        stored = pickle.load(f)
-    if not isinstance(stored, (list, tuple)) or len(stored) != 3:
+    stored = _load_interpolators(efield_dir / name)
+    if len(stored) != 3:
         pytest.skip("not a three-component file")
     field = E_SPB_from_pickle(name)
     z = stored[0].x[1:-1:50]

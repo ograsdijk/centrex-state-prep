@@ -35,6 +35,12 @@ jobs:
         with:
           enable-cache: true
 
+      - name: Install Rust
+        # Pinned: rustc 1.101.0 crashes while compiling the numpy crate.
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal
+          rustup default 1.99.1
+
       - name: Install dependencies
         # --locked fails rather than silently relocking, so a pyproject version
         # bump that was not accompanied by `uv lock` is caught here instead of
@@ -42,14 +48,9 @@ jobs:
         # path sources in the lock.
         run: uv sync --locked --dev
 
-      - name: Install Rust
-        # Pinned: rustc 1.101.0 crashes while compiling the numpy crate.
-        run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
-
       - name: Build the Rust backend
-        # The tests of the backend skip without it, so make sure that it loads.
+        # `uv sync` may take the package from its cache, without this file. The tests of the
+        # backend skip without it, so make sure that it loads.
         run: |
           uv run python scripts/build_native.py
           uv run python -c "import state_prep; assert state_prep.rust_available()"

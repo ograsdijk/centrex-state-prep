@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import List, Tuple
 
 import numpy as np
+from centrex_tlf.utils.rabi import intensity_to_electric_field
 from scipy import constants
 from scipy.integrate import quad
 from scipy.special import jv
@@ -20,9 +21,7 @@ class Intensity:
         Convert intensity (W/m^2) to electric field in V/cm and return electric
         field magnitude.
         """
-        return (
-            np.sqrt(2 * self.I_R(R, power) / (constants.c * constants.epsilon_0)) / 100
-        )
+        return intensity_to_electric_field(self.I_R(R, power)) / 100
 
 
 @dataclass
@@ -121,7 +120,7 @@ class BesselGaussianBeam(Intensity):
         invroc = z/(z**2 + z_R**2)
 
         return (
-            np.sqrt(2 * power/self.integral / (constants.c * constants.epsilon_0)) / 100
+            intensity_to_electric_field(power / self.integral) / 100
             *jv(0, self.alpha*r)
             * np.sqrt((1 / (1 + (z / z_R) ** 2)))
             * np.exp(-(r ** 2) / ((w0 ** 2 * (1 + (z / z_R) ** 2))))

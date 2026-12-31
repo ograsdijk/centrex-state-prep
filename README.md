@@ -14,13 +14,19 @@ Two packages live here:
 
 ## Getting started
 
-The project uses [uv](https://docs.astral.sh/uv/) and requires Python 3.11+.
+```bash
+pip install centrex-state-prep
+```
+
+This needs Python 3.11 or newer and includes the Rust backend for fast scans.
+
+To work on the code or run the examples, use a source checkout. The project uses
+[uv](https://docs.astral.sh/uv/), and building it needs a [Rust compiler](https://rustup.rs):
 
 ```bash
 git clone https://github.com/ograsdijk/centrex-state-prep.git
 cd centrex-state-prep
-uv sync              # create .venv and install dependencies from uv.lock
-uv pip install -e .  # editable install of the package itself
+uv sync --extra examples   # create .venv, build the package and install everything
 ```
 
 That installs `centrex_tlf`, which supplies the TlF Hamiltonians and state
@@ -29,7 +35,7 @@ machinery, along with the rest of the dependencies.
 To run the notebooks:
 
 ```bash
-uv run jupyter lab
+uv run --with jupyterlab jupyter lab
 ```
 
 The examples under `examples/` are the best place to start. `examples/SPA`
@@ -111,7 +117,7 @@ the launcher validates this factorization before evolving the states.
 For multitone GPU scans, `--gpu-time-chunk` (default 8) and
 `--gpu-max-eigh-matrices` (default 256) control time batching and solver workspace.
 Larger settings may improve speed at higher memory cost; they are included in
-checkpoint fingerprints. Measurements are in [RC_PERFORMANCE.md](RC_PERFORMANCE.md).
+checkpoint fingerprints. Measurements are in [RC_PERFORMANCE.md](https://github.com/ograsdijk/centrex-state-prep/blob/main/RC_PERFORMANCE.md).
 
 For CPU multitone scans using `propagator="magnus"`, oscillatory integrals are
 reused across power points with identical detunings, velocities and beat
@@ -170,7 +176,7 @@ series instead of solving an eigenproblem per point. The series is summed to rou
 final states agree with Python to about 1e-8. It needs more terms for longer steps: time per
 step falls as `N_steps` grows. Python stays the default.
 
-The extension has to be built once, which needs a [Rust compiler](https://rustup.rs):
+`pip install` and `uv sync` include it. After changing the code in `native/`, rebuild it with:
 
 ```bash
 uv run python scripts/build_native.py
@@ -268,7 +274,7 @@ SPB axes pass `lab_to_solver=sp.SPB_AXES`. The older `Polarization` is unchanged
 the SPB axes, so for SPA setups in lab axes its component is zero on the beam axis.
 
 It works in `run`, CPU scans and the GPU launcher. A small CPU scan took 2.3 times longer with
-it, see [PERFORMANCE_BENCHMARK_RESULTS.md](PERFORMANCE_BENCHMARK_RESULTS.md). The size assumes
+it, see [PERFORMANCE_BENCHMARK_RESULTS.md](https://github.com/ograsdijk/centrex-state-prep/blob/main/PERFORMANCE_BENCHMARK_RESULTS.md). The size assumes
 an ideal Gaussian beam at its focus.
 
 ## Starting states
@@ -300,3 +306,7 @@ run-to-run noise.
   environment they were taken in.
 - `PERFORMANCE_QUICKSTART.md` — local performance updates and resumable CPU/GPU
   concurrent scans, with parameter and setup-file instructions.
+
+## Credits
+
+Based on the original [centrex-state-prep](https://github.com/otimgren/centrex-state-prep) by Oskari Timgren.

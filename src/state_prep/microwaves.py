@@ -7,10 +7,9 @@ from centrex_tlf.constants import XConstants
 from centrex_tlf.hamiltonian.matrix_elements_electric_dipole import (
     generate_ED_ME_mixed_state as calculate_ED_ME_mixed_state,
 )
-from centrex_tlf.hamiltonian.wigner import threej_f
 from centrex_tlf.states import State
+from centrex_tlf.utils.rabi import electric_field_to_rabi
 from scipy import constants
-from scipy.differentiate import derivative
 
 from .intensity_profiles import Intensity
 
@@ -373,19 +372,20 @@ class MicrowaveField:
         """
         Generates list of coupling Hamiltonians for x,y,z polarized microwaves
         coupling Jg to Je in basis defined by QN.
+
+        These are the elements of the Stark Hamiltonian between Jg and Je, <i|d|j> in
+        units of the dipole moment, so the microwaves and the DC field act on the same
+        vector d.
         """
-        Jg = self.Jg
-        Je = self.Je
+        stark = centrex_tlf.hamiltonian.generate_uncoupled_hamiltonian_X(QN)
+        J = np.array([state.J for state in QN])
+        lower, upper = J == self.Jg, J == self.Je
+        coupled = np.outer(lower, upper) | np.outer(upper, lower)
 
         # Loop over possible polarizations and generate coupling matrices
         H_list = []
-        for i in range(0, 3):
-            # Generate polarization vector
-            pol_vec = np.array([0, 0, 0])
-            pol_vec[i] = 1
-
-            # Generate coupling matrix
-            H = make_H_mu(Je, Jg, QN, pol_vec=pol_vec)
+        for i, HS in enumerate((stark.HSx, stark.HSy, stark.HSz)):
+            H = np.where(coupled, -np.asarray(HS) / XConstants.D_TlF, 0).astype(complex)
 
             # Remove small components
             H[np.abs(H) < 1e-3 * np.max(np.abs(H))] = 0
@@ -445,7 +445,8 @@ class MicrowaveField:
         """
         Calculates the microwave power required to have Rabi rate Omega for the microwave
         transition between state1 and state2 at position R assuming polarization is
-        fully along p_main.
+        fully along p_main. Omega is half of the full Rabi frequency, as in
+        `calculate_rabi_rate`.
         """
 
         # Calculate electric field magnitude at R for 1W of total power
@@ -457,8 +458,8 @@ class MicrowaveField:
         # Calculate the angular part of the matrix element between the states
         ME = self._matrix_element(state1, state2, pol_vec)
 
-        # Calculate the Rabi rate for P = 1W (in Hz)
-        Omega1W = 2 * np.pi * np.abs(ME) * XConstants.D_TlF * E / 2
+        # Rabi rate for P = 1W, half of the full Rabi frequency (E from V/cm to V/m)
+        Omega1W = electric_field_to_rabi(100 * E, np.abs(ME), XConstants.D) / 2
 
         # Determine what power is required (Omega \propto sqrt(Power))
         power_req = (Omega / Omega1W) ** 2
@@ -478,7 +479,8 @@ class MicrowaveField:
         fully along p_main.
 
         returns:
-        Omega = Rabi rate for given power in 2pi*Hz
+        Omega = Rabi rate for given power in 2pi*Hz. This is the coupling in the rotating
+        frame, half of the full Rabi frequency that centrex_tlf calls the Rabi rate.
         """
 
         # Calculate electric field magnitude at R
@@ -490,8 +492,8 @@ class MicrowaveField:
         # Calculate the angular part of the matrix element between the states
         ME = self._matrix_element(state1, state2, pol_vec)
 
-        # Calculate the Rabi rate for P = 1W (in Hz)
-        Omega = 2 * np.pi * np.abs(ME) * XConstants.D_TlF * E / 2
+        # Half of the full Rabi frequency (E from V/cm to V/m)
+        Omega = electric_field_to_rabi(100 * E, np.abs(ME), XConstants.D) / 2
 
         return Omega
 
@@ -516,107 +518,6 @@ class MicrowaveField:
         Sets the power for the microwaves.
         """
         self.intensity.power = power
-
-
-def make_H_mu(J1, J2, QN, pol_vec=np.array((0, 0, 1))):
-    """
-    Function that generates Hamiltonian for microwave transitions between J1 and J2 (all hyperfine states) for given
-    polarization of microwaves: <i|d.p|j> in units of the dipole moment, with d the same vector as in the Stark
-    Hamiltonian (up to one overall sign)
-
-    inputs:
-    J1 = J of the lower rotational state being coupled
-    J2 = J of upper rotational state being coupled
-    QN = Quantum numbers of each index (defines basis fo matrices and vectors)
-    pol_vec = vector describing polarization
-
-    returns:
-    H_mu = Hamiltonian describing coupling between
-
-    """
-    # Figure out how many states there are in the system
-    N_states = len(QN)
-
-    # Initialize a Hamiltonian
-    H_mu = np.zeros((N_states, N_states), dtype=complex)
-
-    # Start looping over states and calculate microwave matrix elements between them
-    for i in range(0, N_states):
-        state1 = QN[i]
-
-        for j in range(i, N_states):
-            state2 = QN[j]
-
-            # Check that the states have the correct values of J
-            if (state1.J == J1 and state2.J == J2) or (
-                state1.J == J2 and state2.J == J1
-            ):
-                # Calculate matrix element between the two states
-                H_mu[i, j] = calculate_microwave_ME(
-                    state1, state2, reduced=False, pol_vec=pol_vec
-                )
-
-    # Make H_mu hermitian
-    H_mu = (H_mu + np.conj(H_mu.T)) - np.diag(np.diag(H_mu))
-
-    # return the coupling matrix
-    return H_mu
-
-
-def calculate_microwave_ME(state1, state2, reduced=False, pol_vec=np.array((0, 0, 1))):
-    """
-    Function that evaluates the microwave matrix element between two states, state1 and state2, for a given polarization
-    of the microwaves
-
-    inputs:
-    state1 = an UncoupledBasisState object
-    state2 = an UncoupledBasisState object
-    reduced = boolean that determines if the function returns reduced or full matrix element
-    pol_vec = np.array describing the orientation of the microwave polarization in cartesian coordinates
-
-    returns:
-    Microwave matrix element between state 1 and state2
-    """
-
-    # Find quantum numbers for ground state
-    J = float(state1.J)
-    mJ = float(state1.mJ)
-    I1 = float(state1.I1)
-    m1 = float(state1.m1)
-    I2 = float(state1.I2)
-    m2 = float(state1.m2)
-
-    # Find quantum numbers of excited state
-    Jprime = float(state2.J)
-    mJprime = float(state2.mJ)
-    I1prime = float(state2.I1)
-    m1prime = float(state2.m1)
-    I2prime = float(state2.I2)
-    m2prime = float(state2.m2)
-
-    # Calculate reduced matrix element
-    M_r = (
-        threej_f(J, 1, Jprime, 0, 0, 0)
-        * np.sqrt((2 * J + 1) * (2 * Jprime + 1))
-        * float(I1 == I1prime and m1 == m1prime and I2 == I2prime and m2 == m2prime)
-    )
-
-    # If desired, return just the reduced matrix element
-    if reduced:
-        return float(M_r)
-    else:
-        p_vec = {}
-        p_vec[1] = -1 / np.sqrt(2) * (pol_vec[0] + 1j * pol_vec[1])
-        p_vec[0] = pol_vec[2]
-        p_vec[-1] = +1 / np.sqrt(2) * (pol_vec[0] - 1j * pol_vec[1])
-
-        prefactor = 0
-        for p in range(-1, 2):
-            prefactor += (
-                (-1) ** (p - mJ) * p_vec[p] * threej_f(J, 1, Jprime, -mJ, -p, mJprime)
-            )
-
-        return prefactor * M_r
 
 
 #: Carriers closer than this (Hz) count as one. It only absorbs rounding: a beat this

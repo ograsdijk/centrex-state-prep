@@ -26,11 +26,14 @@ Python **3.11**, `uv`-managed, `src/` layout, venv at `.venv/`. Platform is
 Windows; shell examples below are PowerShell.
 
 ```powershell
-uv sync                                   # install deps from uv.lock
-uv pip install -e .                       # editable install of the package
-.\.venv\Scripts\python.exe scripts\build_native.py   # optional Rust backend, needs cargo
+uv sync                                   # install everything and build native/, needs cargo
+.\.venv\Scripts\python.exe scripts\build_native.py   # rebuild after changing native/
 .\.venv\Scripts\python.exe <script.py>    # run anything in the venv
 ```
+
+Releases: `.github/workflows/release.yml` builds and checks the packages with
+`scripts/check_install.py`. Only a pushed tag `v<version>` publishes to PyPI. Add user-visible
+changes to `CHANGELOG.md`.
 
 GPU support is optional. Install a PyTorch build appropriate for the system's
 CUDA setup (see `src/state_prep_gpu/README.md`).
@@ -100,7 +103,8 @@ Every benchmark writes JSON with `benchmark`, `generated_at`, `environment`,
 ## Module map (`src/state_prep`)
 
 - `trajectory.py` — `Trajectory(Rini, Vini, zfin)` with `R_t(t)` and `get_T()`.
-- `core.py` — `StaticField` ABC shared by the field wrappers.
+- `core.py` — `StaticField`: arithmetic, `plot()` and trajectory sampling shared by the
+  field wrappers.
 - `electric_fields.py` — `ElectricField` wrapping a callable `E_R(R)`; supports
   `+ - * neg`, `get_E_t_func(R_t)`, `plot()`. Also analytic fields
   (`linear_E_field`, `E_field_lens`, `E_field_ring`), CSV loaders
@@ -108,12 +112,11 @@ Every benchmark writes JSON with `benchmark`, `generated_at`, `environment`,
 - `magnetic_fields.py` — `MagneticField`, same shape as above with `B_R`.
 - `hamiltonians.py` — `SlowHamiltonian(Js, trajectory, electric_field,
   magnetic_field)` builds the TlF hyperfine + Stark + Zeeman Hamiltonian via
-  `centrex_tlf`; exposes `QN`, `H_R`, `get_H_t_func()`. `SlowHamiltonianOld` is
-  the legacy pickle-file path.
+  `centrex_tlf`; exposes `QN`, `H_R`, `get_H_t_func()`.
 - `microwaves.py` — `Polarization`, `BeamPolarization` (includes the field component along
   the beam, in lab axes), `MicrowaveField(Jg, Je, intensity,
   polarization, muW_freq, QN, background_field=False)`; coupling-matrix
-  generation (`H_list`), rotating-frame shift matrix `D`, `calculate_rabi_rate`,
+  generation (`H_list`, from the Stark matrices of `centrex_tlf`), rotating-frame shift matrix `D`, `calculate_rabi_rate`,
   `calculate_microwave_power`, and setters `set_frequency/set_position/set_power`.
 - `intensity_profiles.py` — `GaussianBeam`, `BesselGaussianBeam`,
   `MeasuredBeam`, `BackgroundField`, all implementing `I_R(R)` / `E_R(R)`.
@@ -131,7 +134,8 @@ Every benchmark writes JSON with `benchmark`, `generated_at`, `environment`,
 - `__init__.py` — the public API. Import from `state_prep` directly
   (`import state_prep as sp`) rather than reaching into submodules.
 - `utils.py` — `reorder_evecs`, `find_max_overlap_idx`, `vector_to_state`,
-  `matrix_to_states`, `make_QN`, `calculate_transition_frequency`.
+  `calculate_transition_frequency`. `matrix_to_states`, `eigenstate_quantum_numbers` and the
+  matching inside `reorder_evecs` come from `centrex_tlf`.
 - `plotters.py` — `CouplingPlotter` for microwave matrix elements between
   tracked state pairs.
 - `approximate_states.py` — convenient approximate uncoupled TlF states for
