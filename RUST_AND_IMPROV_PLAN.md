@@ -1,8 +1,8 @@
 # Plan: faster microwave scans
 
 Rewritten 2026-12-30: the desktop first, then a PyPI release with ready-built wheels.
-**Steps 1-5 are done (2026-12-30, branch `rust-scan-backend`). Step 6, the
-PyPI release, has not been started.** Results are in the README. Improv timing and larger RC units are under "Later". Measurements are in
+**Steps 1-5 are done (2026-12-30). Step 6 is prepared (2026-12-31): packaging, release workflow
+and release notes are in, nothing is published yet.** Results are in the README. Improv timing and larger RC units are under "Later". Measurements are in
 `NATIVE_PORT_INVESTIGATION.md`; the spike is in `rust/full_loop_spike/` (untracked).
 
 ## Goal
