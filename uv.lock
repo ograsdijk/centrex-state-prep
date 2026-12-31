@@ -97,6 +97,7 @@ dependencies = [
     { name = "threadpoolctl" },
     { name = "typing-extensions" },
 ]
+sdist = { url = "https://files.pythonhosted.org/packages/ae/8d/8e7eed0248c91c55d99c7f6f2bde680188c080c4be5a04830dab695a0a51/centrex_tlf-0.4.5.tar.gz", hash = "sha256:18c8833be1b9974241f4f8c59e9cfe9081433809f9c0ae28f7ae5b4a2ffdbb42", size = 427674, upload-time = "2026-12-31T20:05:56.399Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/0c/36/4be4fcac71c17ea8e0e8938074a45ced88d150a742c48ea9a844d3cdaccc/centrex_tlf-0.4.5-cp311-cp311-macosx_11_0_arm64.whl", hash = "sha256:1b96e7e9850a60c9aeaae2cfce99c0e8936ef88d403d086aca6ed18ee0818000", size = 1236612, upload-time = "2026-12-31T20:05:42.416Z" },
     { url = "https://files.pythonhosted.org/packages/c9/f5/794600bcc39a4b8df23bd5b59b0595b3f195d4fdb677f89b71f088d13843/centrex_tlf-0.4.5-cp311-cp311-manylinux_2_28_x86_64.whl", hash = "sha256:f36f5d0f07e9c6425d285df3ecb47225b5c503add3ba15917836432f1b25a5cb", size = 1370120, upload-time = "2026-12-31T20:05:43.407Z" },
@@ -104,6 +105,12 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/92/cb/2d37a22a3dfc5439bedd389a3562cf2b9a474c165edd06ac280cdff80180/centrex_tlf-0.4.5-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:0870864d31de46ed840ec1155920b3f1722295644ab00a3c502a6ad591adf127", size = 1234348, upload-time = "2026-12-31T20:05:45.534Z" },
     { url = "https://files.pythonhosted.org/packages/47/b0/ed86405bd1ffe148874187365b549bc5b6caabbb891a897eac81c2493dff/centrex_tlf-0.4.5-cp312-cp312-manylinux_2_28_x86_64.whl", hash = "sha256:74a0617bc49c87eb9c56dfee5699e77af64d427e6988e29a045a680f48909bd5", size = 1368085, upload-time = "2026-12-31T20:05:46.545Z" },
     { url = "https://files.pythonhosted.org/packages/d5/d6/2c69960982b2934029378f6b4847b6f3b9f7584ef5173a901d921bb633f3/centrex_tlf-0.4.5-cp312-cp312-win_amd64.whl", hash = "sha256:3e49c17847c65c83096934094f731e30782e4002455f978786aa49a82090ffe0", size = 1284677, upload-time = "2026-12-31T20:05:48.399Z" },
+    { url = "https://files.pythonhosted.org/packages/3a/68/461b9b6b2006ce7a5730f427dcc5c1e3d23741b3afbbc628686307596857/centrex_tlf-0.4.5-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:cfecf7058d06fc0454c36024119be1f0a43fe5886da3d475a91d8be53010d0eb", size = 1237289, upload-time = "2026-12-31T20:05:49.69Z" },
+    { url = "https://files.pythonhosted.org/packages/b4/a1/0e8d34d228df56f1ad7f15d30de1bcd3a8882cc9c775890fb6947c33be44/centrex_tlf-0.4.5-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:12e32297f7c6de1d2a791169aad36b9ad10aea959557f4baf05412de475b97c7", size = 1369815, upload-time = "2026-12-31T20:05:50.825Z" },
+    { url = "https://files.pythonhosted.org/packages/88/d8/35d60f0ae8329d036f895890a6128388f3d8531ae0308ec8a82dcb7f9497/centrex_tlf-0.4.5-cp313-cp313-win_amd64.whl", hash = "sha256:5d9a8411f8076304433869700432a995fe15b1b353cebf82d4e1f94cb6b03596", size = 1287083, upload-time = "2026-12-31T20:05:51.887Z" },
+    { url = "https://files.pythonhosted.org/packages/46/6a/5f715e3e5b389cf08b32c5d22120f3bcbab6b56d5c18b95b19f3dbdc330f/centrex_tlf-0.4.5-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:f9d80d573c6f5da81c6cd3d22b6b05ad624f4d2f55b00e5eafc46ebfab835f9e", size = 1237684, upload-time = "2026-12-31T20:05:52.83Z" },
+    { url = "https://files.pythonhosted.org/packages/5d/98/3d8ee9bf842af06246f7ca4890def08e1bf7faa52001c2ee9f78d6e1c735/centrex_tlf-0.4.5-cp314-cp314-manylinux_2_28_x86_64.whl", hash = "sha256:ad8c690abe30db327623f3d3618d176cb08bb492c4032ffed25f2c5ab3980a81", size = 1369549, upload-time = "2026-12-31T20:05:54.157Z" },
+    { url = "https://files.pythonhosted.org/packages/12/6c/a99eb5ac2af82df3e96ca66bdc857a9e89414f7442fd9f1090568de70b8c/centrex_tlf-0.4.5-cp314-cp314-win_amd64.whl", hash = "sha256:44c71b501a7d38ed7a82e564a5a9010bb851b79cad2af196ac99fb52a60a90e6", size = 1287123, upload-time = "2026-12-31T20:05:55.238Z" },
 ]
 
 [[package]]
